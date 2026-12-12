@@ -68,14 +68,14 @@ public class GardenBoardTests
         var cells = Assert.Single(card.Patches).Cells;
 
         Assert.Equal(Now.AddHours(46), cells[0].WaterBy);   // 2h ago + 48h
-        Assert.False(cells[0].TendUnheard);
-        Assert.Equal(Now.AddHours(14), cells[1].WaterBy);   // sown 10h ago + 24h
-        Assert.True(cells[1].TendUnheard);
-        Assert.Null(cells[2].WaterBy);                      // no watering, no sowing: no claim
-        Assert.True(cells[2].TendUnheard);
+        Assert.False(cells[0].MissingClock);
+        Assert.Equal(Now.AddHours(14), cells[1].WaterBy);   // sown 10h ago + 24h: valid clock, no caution
+        Assert.False(cells[1].MissingClock);
+        Assert.Null(cells[2].WaterBy);                      // no watering, no sowing: no claim, flags missing clock
+        Assert.True(cells[2].MissingClock);
 
         Assert.Equal(Now.AddHours(14), card.WaterBy);       // the earliest bed's deadline wins
-        Assert.Equal(2, card.TendUnheard.Total);
+        Assert.Equal(new ContainerCount(Beds: 1, Pots: 0, Patch: 0), card.MissingClock);
     }
 
     [Fact] // ruling 5: nothing planted, no card - emptied containers and no containers alike
@@ -107,19 +107,19 @@ public class GardenBoardTests
         Assert.True(pots.IsPots);
         Assert.Equal(3, Assert.Single(pots.Cells).Position);
         Assert.Equal(Now.AddHours(-6), card.WaterBy);   // spec ruling 23: sown 30h ago, Krakka's 24h
-        Assert.Equal(new ContainerCount(Beds: 0, Pots: 1, Patch: null), card.TendUnheard);
+        Assert.Equal(ContainerCount.None, card.MissingClock);
     }
 
     [Fact]
-    public void ChipsCountWhatTheVisitHolds()
+    public void EachContainerShowsItsLookAndDeadlineWithoutCountPills()
     {
         var harvested = Seed.Plant(Bed(Yard, 0, 6), Now.AddHours(-100), Krakka, stage: 1);
         harvested.Rebase(RebaseReason.HarvestWitnessed, cut: Now.AddHours(-5));
         var beds = new List<ClaimedBed>
         {
-            Seed.Plant(Bed(Yard, 0, 0), Now.AddHours(-20), Krakka, stage: 1),                         // water by +4h
-            Seed.Tend(Seed.Plant(Bed(Yard, 0, 1), Now.AddHours(-30), Fig, stage: 1), Now.AddHours(-2), Fig), // +46h: past the day
-            Seed.Tend(Seed.Plant(Bed(Yard, 0, 2), Now.AddHours(-20), Krakka, stage: 1), Now.AddHours(-10), Krakka), // +14h
+            Seed.Plant(Bed(Yard, 0, 0), Now.AddHours(-20), Krakka, stage: 1),                         // water by +4h (WaterSoon)
+            Seed.Tend(Seed.Plant(Bed(Yard, 0, 1), Now.AddHours(-30), Fig, stage: 1), Now.AddHours(-2), Fig), // +46h (Growing)
+            Seed.Tend(Seed.Plant(Bed(Yard, 0, 2), Now.AddHours(-20), Krakka, stage: 1), Now.AddHours(-10), Krakka), // +14h (Growing)
             Seed.Ripe(Seed.Plant(Bed(Yard, 0, 3), Now.AddHours(-80), Krakka, stage: 1), Now.AddHours(-1), Krakka), // ripe now
             Seed.Tend(Seed.Plant(Bed(Yard, 0, 4), Now.AddHours(-60), Krakka, stage: 2), Now.AddHours(-1), Krakka), // +23h, ripe at +12h
             Seed.Plant(Bed(Yard, 0, 5), Now.AddHours(-10), Fig, stage: 1),                             // +38h, ripe at +110h
@@ -127,17 +127,22 @@ public class GardenBoardTests
         };
 
         var card = Assert.Single(Board([Estate(Yard, "Yard")], beds));
+        var cells = card.Patches[0].Cells;
 
         Assert.Equal(Now.AddHours(4), card.WaterBy);
-        Assert.Equal(3, card.Water.Total);     // slots 0, 2, 4: due within a day of the card's deadline
-        Assert.Equal(2, card.Harvest);   // slot 3 ripe now, slot 4 ripening within a day
+        Assert.Equal(ContainerLook.WaterSoon, cells[0].Look);
+        Assert.Equal(ContainerLook.Growing, cells[1].Look);
+        Assert.Equal(ContainerLook.Ripe, cells[3].Look);
         Assert.Equal(1, card.RipeNow);
-        Assert.Equal(1, card.Replant);   // slot 6
-        Assert.Equal(ContainerLook.Empty, card.Patches[0].Cells[6].Look);
+        Assert.Equal(ContainerLook.Empty, cells[6].Look);
+        Assert.Null(typeof(GardenBoard).GetField("ChipSpan"));
+        Assert.Null(typeof(VisitCard).GetProperty("Water"));
+        Assert.Null(typeof(VisitCard).GetProperty("Harvest"));
+        Assert.Null(typeof(VisitCard).GetProperty("Replant"));
     }
 
-    [Fact] // a deadline already past is no reason to drop the beds due in the next hours
-    public void OnceTheDeadlineHasPassedTheWaterChipWindowStartsFromNow()
+    [Fact]
+    public void OnceTheDeadlineHasPassedThirstyCellsKeepTheirLook()
     {
         var beds = new List<ClaimedBed>
         {
@@ -148,8 +153,8 @@ public class GardenBoardTests
         var card = Assert.Single(Board([Estate(Yard, "Yard")], beds));
 
         Assert.Equal(Now.AddHours(-6), card.WaterBy);
-        Assert.Equal(2, card.Water.Total);
         Assert.Equal(ContainerLook.Wilting, card.Patches[0].Cells[0].Look);
+        Assert.Equal(ContainerLook.Growing, card.Patches[0].Cells[1].Look);
     }
 
     [Fact] // ruling 22: past the wilt hours is wilting (purple), past halfway to withering is dying (red)
@@ -296,7 +301,6 @@ public class GardenBoardTests
         var card = Assert.Single(Board([Estate(Yard, "Yard")], beds));
 
         Assert.Equal(ContainerLook.Unread, card.Patches[0].Cells[1].Look);
-        Assert.Equal(0, card.Replant);
     }
 
     [Fact] // the pots are one group of their own, whatever crops they hold
@@ -513,6 +517,30 @@ public class GardenBoardTests
         Assert.Equal(3, card.Ripe.Count);   // the card says all three
         // A window that closed before the span is the likeliest harvest on the estate: it stays.
         Assert.Equal([Now.AddMinutes(-30), Now.AddHours(90)], card.Lane.Marks.Select(m => m.From));
+    }
+
+    [Fact] // simplification ruling 5: when a crop is already ripe now on a row, do not also emit a duplicate past-due window mark or RipeByClock mark
+    public void ARipeNowCropDoesNotEmitADuplicatePastTickOnTheSameRow()
+    {
+        const ushort onion = 50;   // grow 240h
+        var papas = new EstateKey(340, 12, 58);
+        var ripePot = Seed.Ripe(Watered(Seed.Plant(Pot(papas, 1), Now.AddHours(-250), onion, stage: 3)), Now.AddHours(-2), onion);
+        // Second onion pot whose sowing window already passed 30m ago (inside the 1h ward-tick hour, still stage 3)
+        var pastWindowPot = Watered(Seed.Plant(Pot(papas, 2), Now.AddHours(-240.5), onion, stage: 3));
+        // Third onion pot ripe by the clock alone
+        var clockRipePot = Watered(Seed.Plant(Pot(papas, 3), Now.AddHours(-242), onion, stage: 3));
+        // A separate future fig pot should remain on the pots row
+        var futureFigPot = Watered(Seed.Plant(Pot(papas, 4), Now.AddHours(-100), Fig, stage: 2));
+
+        var marks = Board([Estate(papas, "Papa's Place")], [ripePot, pastWindowPot, clockRipePot, futureFigPot])
+            .Single().Lane.Marks.Where(m => m.Row == LaneRow.Pots).ToList();
+
+        Assert.Equal(2, marks.Count);
+        var ripeMark = Assert.Single(marks, m => m.Kind == LaneMarkKind.RipeNow);
+        Assert.Equal([onion], ripeMark.Crops);
+        var figMark = Assert.Single(marks, m => m.Kind == LaneMarkKind.Tick);
+        Assert.Equal([Fig], figMark.Crops);
+        Assert.Equal(Now.AddHours(20), figMark.From);
     }
 
     [Fact] // a day line sits at the reader's own midnight, each day with its own offset across a clock change

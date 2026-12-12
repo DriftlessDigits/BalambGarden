@@ -8,9 +8,9 @@ namespace BalambGarden.Windows;
 /// one meaning, on every surface). A meaning has a fill (cells, bands, bars) and, where text or a
 /// thin mark carries it, a brighter ink. The Garden tab and its lanes take every colour value from
 /// here, and each draws only its one meaning; the estate tabs still hold their own values. What
-/// colour does not carry is said by line style, glyphs and words: the no-watering-recorded line
-/// is plain text, the outline of a bed or pot with no watering recorded is <see cref="Dashed"/>, a
-/// lit chip is a structure grey.
+/// colour does not carry is said by line style, glyphs and words: `~` inside a solid square means
+/// by the clock, `X` on earth means dead, and <see cref="Dashed"/> marks missing clocks or
+/// unconfirmed empty reads.
 /// </summary>
 internal static class Palette
 {
@@ -69,14 +69,6 @@ internal static class Palette
     public static readonly Vector4 Unread = new(0.30f, 0.30f, 0.30f, 1f);
     public static readonly Vector4 ClockFine = new(0.42f, 0.42f, 0.45f, 1f);
 
-    /// <summary>The inside of a hollow cell: a state the clock alone holds (spec ruling 24), its
-    /// colour drawn as a ring around this. The window's own dark, so the ring carries the state.</summary>
-    public static readonly Vector4 Hollow = new(0.12f, 0.12f, 0.12f, 1f);
-
-    /// <summary>The ring of a plant dead by the clock: the earth of <see cref="Dead"/> lifted, so the
-    /// ring reads on <see cref="Hollow"/> (the earth itself is too dark to see as a ring there).</summary>
-    public static readonly Vector4 DeadRing = new(0.52f, 0.41f, 0.27f, 1f);
-
     // ------------------------------------------------------------------ text
 
     /// <summary>Plain text drawn by hand, full brightness: what matters now (ImGui's own text
@@ -86,7 +78,7 @@ internal static class Palette
     /// <summary>Dim text: ages, counts at zero, labels.</summary>
     public static readonly Vector4 TextDim = new(0.55f, 0.55f, 0.55f, 1f);
 
-    // ------------------------------------------------------------------ structure: frames, rules, chips
+    // ------------------------------------------------------------------ structure: frames and rules
 
     /// <summary>A card's frame.</summary>
     public static readonly Vector4 Frame = new(0.35f, 0.35f, 0.35f, 1f);
@@ -105,12 +97,8 @@ internal static class Palette
     /// <summary>A container's outline.</summary>
     public static readonly Vector4 Outline = new(0.40f, 0.40f, 0.40f, 1f);
 
-    /// <summary>A dashed outline: not heard or not confirmed. The dashes carry it, not the colour.</summary>
+    /// <summary>A dashed outline: no clock on record or not confirmed. The dashes carry it, not the colour.</summary>
     public static readonly Vector4 Dashed = new(0.55f, 0.55f, 0.55f, 1f);
-
-    /// <summary>A chip's fill with a count above zero, and at zero: neutral, brightness only.</summary>
-    public static readonly Vector4 ChipLit = new(0.28f, 0.28f, 0.28f, 1f);
-    public static readonly Vector4 ChipUnlit = new(0.16f, 0.16f, 0.16f, 1f);
 
     /// <summary>The lanes' day lines and lane rules, and the line at now.</summary>
     public static readonly Vector4 DayLine = new(0.24f, 0.24f, 0.27f, 1f);
