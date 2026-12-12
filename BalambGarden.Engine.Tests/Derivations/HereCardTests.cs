@@ -94,6 +94,33 @@ public class HereCardTests
         Assert.Equal(["Cottage", "Yard"], atCottage.Select(c => c.Estate.DisplayName));
     }
 
+    [Fact] // simplification ruling 5: standing at an empty covered estate still renders its here card first; standing away hides it
+    public void AnEmptyCoveredEstateYouStandAtStillHasAHereCardFirst()
+    {
+        var fcRoom = new EstateKey(342, 1, 2);
+        var beds = new List<ClaimedBed>
+        {
+            Seed.Plant(Bed(Yard, 0, 0), Now.AddHours(-20), Krakka, stage: 1),
+        };
+        var estates = new[] { Estate(Yard, "Yard"), Estate(fcRoom, "FC Room") };
+        var roster = Roster(Yard, fcRoom);
+
+        var standingElsewhere = GardenBoard.Cards(estates, beds, roster, T, Now,
+            Outside(Yard, new Dictionary<int, IReadOnlyList<BedReading>>()));
+        Assert.Equal(["Yard"], standingElsewhere.Select(c => c.Estate.DisplayName));
+
+        var atEmptyRoom = GardenBoard.Cards(estates, beds, roster, T, Now,
+            Inside(fcRoom, new Dictionary<int, PotReading>(), mapAnswered: true));
+        Assert.Equal(["FC Room", "Yard"], atEmptyRoom.Select(c => c.Estate.DisplayName));
+        Assert.Empty(atEmptyRoom[0].Patches);
+
+        // Even if the ledger has no EstateRecord for the covered room yet, standing there still yields a here card.
+        var onlyYardInLedger = GardenBoard.Cards([Estate(Yard, "Yard")], beds, roster, T, Now,
+            Inside(fcRoom, new Dictionary<int, PotReading>(), mapAnswered: true));
+        Assert.Equal(2, onlyYardInLedger.Count);
+        Assert.Equal(fcRoom, onlyYardInLedger[0].Estate.Key);
+    }
+
     // ------------------------------------------------------------------ reads empty now
 
     [Fact] // the folded-in overlay: planted on the record, empty on the live map where you stand
@@ -106,11 +133,8 @@ public class HereCardTests
         Assert.Equal(ContainerLook.ReadsEmpty, cell.Look);
         Assert.Null(cell.WaterBy);
         Assert.Null(cell.Ripe);
-        Assert.False(cell.TendUnheard);
+        Assert.False(cell.MissingClock);
         Assert.Null(card.WaterBy);
-        Assert.Equal(0, card.Water.Total);
-        Assert.Equal(0, card.Harvest);
-        Assert.Equal(1, card.Replant);
     }
 
     [Fact] // no harvest claim either: a ripe record the map shows empty was harvested (or cleared)
@@ -120,9 +144,7 @@ public class HereCardTests
         var card = CardOf([bed], Yard, Outside(Yard, Outdoor(100, emptySlots: 0)));
 
         Assert.Equal(ContainerLook.ReadsEmpty, card.Patches[0].Cells[0].Look);
-        Assert.Equal(0, card.Harvest);
         Assert.Equal(0, card.RipeNow);
-        Assert.Equal(1, card.Replant);
         Assert.DoesNotContain(card.Lane.Marks, m => m.Kind is LaneMarkKind.RipeNow or LaneMarkKind.RipeByClock);
     }
 
@@ -133,7 +155,6 @@ public class HereCardTests
         var card = CardOf([bed], Yard, Outside(Cottage, Outdoor(100, emptySlots: 2)));
 
         Assert.Equal(ContainerLook.Growing, card.Patches[0].Cells[2].Look);
-        Assert.Equal(0, card.Replant);
     }
 
     [Fact] // the estate tabs ask the rule directly, with wherever the player stands
@@ -191,7 +212,6 @@ public class HereCardTests
 
         var card = CardOf([bed, neighbour], Yard, Outside(Yard, Outdoor(100, emptySlots: 2)));
         Assert.Equal(ContainerLook.Empty, card.Patches[0].Cells[2].Look);
-        Assert.Equal(1, card.Replant);
     }
 
     [Fact] // the conductor's call: a container the look rule still holds keeps the clock's word
@@ -203,7 +223,6 @@ public class HereCardTests
         var cell = card.Patches[0].Cells[2];
         Assert.Equal(ContainerLook.Growing, cell.Look);
         Assert.NotNull(cell.WaterBy);
-        Assert.Equal(0, card.Replant);
     }
 
     [Fact] // pots: the room's live read, once the map has answered this visit; a zeroed entry is "empty"
@@ -218,7 +237,6 @@ public class HereCardTests
 
         var looks = card.Patches.Single(p => p.IsPots).Cells.Select(c => c.Look).ToList();
         Assert.Equal([ContainerLook.ReadsEmpty, ContainerLook.ReadsEmpty, ContainerLook.Growing], looks);
-        Assert.Equal(2, card.Replant);
     }
 
     [Fact] // before the map answered this visit, an empty room is a map not talking yet (2026-08-28)

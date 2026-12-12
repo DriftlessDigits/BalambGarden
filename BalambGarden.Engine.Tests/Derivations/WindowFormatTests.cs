@@ -1,6 +1,8 @@
 using BalambGarden.Engine.Census;
 using BalambGarden.Engine.Derivations;
+using BalambGarden.Engine.Domain;
 using BalambGarden.Engine.Ledger;
+using BalambGarden.Engine.Sensing;
 using BalambGarden.Engine.Sync;
 using Xunit;
 
@@ -204,18 +206,6 @@ public class WindowFormatTests
         Assert.Equal("now", WindowFormat.Countdown(Now.AddSeconds(20), Now));
     }
 
-    [Fact] // ruling 22: colour is never the only channel - a bed's hover says its water state in words
-    public void ABedsHoverSaysItsWaterStateInWords()
-    {
-        var sun = DateTimeOffset.Parse("2026-11-08T10:35:00-06:00");
-        var dies = DateTimeOffset.Parse("2026-11-10T14:00:00-06:00");
-        Assert.Equal("water soon: past three quarters of its wilt hours", WindowFormat.ThirstLine(ContainerLook.WaterSoon, dies, sun));
-        Assert.Equal("wilting: past its wilt hours", WindowFormat.ThirstLine(ContainerLook.Wilting, dies, sun));
-        Assert.Equal("dying: withers ~Tue 14:00 unless watered", WindowFormat.ThirstLine(ContainerLook.Dying, dies, sun));
-        Assert.Equal("dying: past its wither hours - it may already be lost", WindowFormat.ThirstLine(ContainerLook.Dying, sun.AddHours(-1), sun));
-        Assert.Null(WindowFormat.ThirstLine(ContainerLook.Growing, dies, sun));
-    }
-
     [Fact] // the headline and the lane's drop name the card's thirst in a word
     public void ACardsThirstHasAWord()
     {
@@ -245,13 +235,6 @@ public class WindowFormatTests
         Assert.Equal("a bed", WindowFormat.Containers(new ContainerCount(1, 0, null)));   // no patch known: say less, never "patch "
     }
 
-    [Fact] // a pot's hover says when the game itself showed it wilting
-    public void APotsHoverSaysWhereItsWiltWasSeen()
-    {
-        Assert.Equal("game shows it wilting", WindowFormat.ShownWilt(seenAt: null, Now));
-        Assert.Equal("seen wilting 12m ago", WindowFormat.ShownWilt(Now.AddMinutes(-12), Now));
-    }
-
     [Fact]
     public void TheDeadlineHoverSaysWhatWiltsFirst()
     {
@@ -279,37 +262,11 @@ public class WindowFormatTests
     }
 
     [Fact]
-    public void TheWaterChipAndTheNoWateringNoteCountBedsAndPots()
+    public void TheMissingClockNoteCountsBedsAndPots()
     {
-        Assert.Equal("4 pots due within 24h of the deadline", WindowFormat.WaterDue(new ContainerCount(0, 4, null), "24h"));
-        Assert.Equal("2 beds, 1 pot due within 24h of the deadline", WindowFormat.WaterDue(new ContainerCount(2, 1, null), "24h"));
-        Assert.Equal("nothing due within 24h of the deadline", WindowFormat.WaterDue(ContainerCount.None, "24h"));
-        Assert.Equal("3 pots with no watering recorded", WindowFormat.NoWatering(new ContainerCount(0, 3, null)));
-        Assert.Equal("2 beds, 3 pots with no watering recorded", WindowFormat.NoWatering(new ContainerCount(2, 3, null)));
-        Assert.Equal("1 bed with no watering recorded", WindowFormat.NoWatering(new ContainerCount(1, 0, 4)));
-    }
-
-    [Fact] // rethink slice 23: a dead plant's hover says the game's words and when it was seen
-    public void ADeadPlantsHoverSaysBeyondHopeAndWhenItWasSeen()
-    {
-        Assert.Equal("Pot 126: Thavnairian Onion, dead\nbeyond hope (seen 7m ago)",
-            WindowFormat.DeadHover("Pot 126", "Thavnairian Onion", Now.AddMinutes(-7), Now));
-        Assert.Equal("Bed 3: Krakka Root, dead\nbeyond hope (seen 2d ago)",
-            WindowFormat.DeadHover("Bed 3", "Krakka Root", Now.AddHours(-50), Now));
-        Assert.Equal("Pot 126: Thavnairian Onion, dead\nbeyond hope",
-            WindowFormat.DeadHover("Pot 126", "Thavnairian Onion", seenAt: null, Now));
-    }
-
-    [Fact] // rethink slice 23: the replant chip counts the dead with the empty, and says which
-    public void TheReplantChipSaysWhatIsDeadAndWhatIsEmpty()
-    {
-        Assert.Equal("emptied by a harvest or an empty read, nothing sown since",
-            WindowFormat.ReplantDue(replant: 2, ContainerCount.None));
-        Assert.Equal("4 pots dead - clear and sow",
-            WindowFormat.ReplantDue(replant: 4, new ContainerCount(0, 4, null)));
-        Assert.Equal("emptied by a harvest or an empty read, nothing sown since\nA bed in patch 2 dead - clear and sow",
-            WindowFormat.ReplantDue(replant: 2, new ContainerCount(1, 0, 1)));
-        Assert.Equal("A pot dead - clear and sow", WindowFormat.ReplantDue(replant: 1, new ContainerCount(0, 1, null)));
+        Assert.Equal("3 pots with no watering or sowing recorded", WindowFormat.MissingClockNote(new ContainerCount(0, 3, null)));
+        Assert.Equal("2 beds, 3 pots with no watering or sowing recorded", WindowFormat.MissingClockNote(new ContainerCount(2, 3, null)));
+        Assert.Equal("1 bed with no watering or sowing recorded", WindowFormat.MissingClockNote(new ContainerCount(1, 0, 4)));
     }
 
     [Fact] // a card with no water clock says why, dead plants among the reasons
@@ -324,10 +281,6 @@ public class WindowFormatTests
     public void APotOnTheFloorSaysSeenFine()
     {
         Assert.Equal("seen fine 10m ago", WindowFormat.SeenFine(Now.AddMinutes(-10), Now));
-        Assert.Equal("seen fine 10m ago - no watering recorded",
-            WindowFormat.SeenFineClock(Now.AddMinutes(-10), lastTended: null, Now));
-        Assert.Equal("seen fine 10m ago - last watering recorded 2d ago",
-            WindowFormat.SeenFineClock(Now.AddMinutes(-10), Now.AddDays(-2), Now));
         Assert.Equal("A pot: seen fine 10m ago",
             WindowFormat.WaterFrom(new ContainerCount(0, 1, null), fromSowing: false, Now.AddMinutes(-10), Now, seenFine: true));
     }
@@ -345,9 +298,6 @@ public class WindowFormatTests
         Assert.Equal("A pot may wilt any time", WindowFormat.HeadlineHover(pot, Now, fine));
         Assert.Equal("2 pots may be dying", WindowFormat.HeadlineHover(new ContainerCount(0, 2, null), Now, dying));
         Assert.Equal("water to be safe", WindowFormat.DropHead(Now.AddMinutes(-10), fine, Now));
-        Assert.Equal("may wilt any time - water to be safe", WindowFormat.SeenFineThirstLine(ContainerLook.WaterSoon));
-        Assert.Equal("may wilt any time - water to be safe", WindowFormat.SeenFineThirstLine(ContainerLook.Growing));
-        Assert.Equal("may be dying - water now", WindowFormat.SeenFineThirstLine(ContainerLook.Dying));
     }
 
     // ------------------------------------------------------------------ the Yields tab (rethink slice 7)
@@ -697,36 +647,12 @@ public class WindowFormatTests
     private static DateTimeOffset ClockCst(string local) => DateTimeOffset.Parse(local + "-06:00");
 
     [Fact]
-    public void TheHarvestChipSaysSeenAndByTheClockApart()
-    {
-        Assert.Equal("15 seen ripe, 12 ripe by the clock; the rest may ripen within 24h", WindowFormat.HarvestDue(27, 12, "24h"));
-        Assert.Equal("15 seen ripe; the rest may ripen within 24h", WindowFormat.HarvestDue(15, 0, "24h"));
-        Assert.Equal("12 ripe by the clock; the rest may ripen within 24h", WindowFormat.HarvestDue(12, 12, "24h"));
-        Assert.Equal("may ripen within 24h", WindowFormat.HarvestDue(0, 0, "24h"));
-    }
-
-    [Fact]
     public void TheWorstLineSaysByTheClock()
     {
         Assert.Equal("worst: a pot, wilting by the clock",
             WindowFormat.Worst(new ContainerCount(0, 1, null), ContainerLook.Wilting, byClock: true));
         Assert.Equal("worst: 4 pots, wilting", WindowFormat.Worst(new ContainerCount(0, 4, null), ContainerLook.Wilting));
     }
-
-    [Fact]
-    public void TheReplantChipSaysDeadByTheClock()
-    {
-        var one = new ContainerCount(0, 1, null);
-        Assert.Equal("1 pot to clear and sow: dead by the clock", WindowFormat.ReplantDue(1, one, deadByClock: one));
-        Assert.Equal("A pot dead - clear and sow", WindowFormat.ReplantDue(1, one));
-    }
-
-    [Fact]
-    public void ACellRipeByTheClockSaysSinceWhenFromWhatAndItsLastRead()
-        => Assert.Equal(
-            "ripe by the clock since ~15:18\nsown Sat 14:18, 120 h to grow\nlast read stage 3, Wed 19:23",
-            WindowFormat.RipeByClock(ClockCst("2026-11-12T15:18:00"), ClockCst("2026-11-07T14:18:00"), 120, 3,
-                ClockCst("2026-11-11T19:23:00"), ClockCst("2026-11-12T20:00:00")));
 
     [Fact]
     public void TheLaneSaysSeenAndByTheClockApart()
@@ -738,20 +664,158 @@ public class WindowFormatTests
     }
 
     [Fact]
-    public void ACellSeenRipeSaysWhenItWasSeen()
-        => Assert.Equal("ripe now (seen Wed 19:23)", WindowFormat.SeenRipe(ClockCst("2026-11-11T19:23:00")));
-
-    [Fact]
-    public void ACellWiltingByTheClockSaysSoAndWhenItStartsDying()
+    public void UncertainMarkHidesAnchoredAndShowsOnlyUncertainProvenance()
     {
-        var now = ClockCst("2026-11-12T20:00:00");
-        Assert.Equal("wilting by the clock: past its wilt hours",
-            WindowFormat.ThirstLine(ContainerLook.Wilting, ClockCst("2026-11-13T19:31:00"), now, byClock: true));
-        Assert.Equal("dying from ~Fri 07:31 if not watered", WindowFormat.DyingFrom(ClockCst("2026-11-13T07:31:00"), now));
+        Assert.Equal("", WindowFormat.UncertainMark(Provenance.Anchored));
+        Assert.Equal(" [~]", WindowFormat.UncertainMark(Provenance.Bracketed));
+        Assert.Equal(" [?]", WindowFormat.UncertainMark(Provenance.Estimated));
     }
 
     [Fact]
-    public void ACellDeadByTheClockSaysSinceWhenAndItsLastWatering()
-        => Assert.Equal("Pot 208: Thavnairian Onion\ndead by the clock since Fri 19:31\nlast watered Wed 19:31",
-            WindowFormat.DeadByClockHover("Pot 208", "Thavnairian Onion", ClockCst("2026-11-13T19:31:00"), ClockCst("2026-11-11T19:31:00")));
+    public void WorkedHoverExamplesMatchTheCompactCap()
+    {
+        var tables = DomainTables.Load();
+        const ushort krakka = 49;
+        const ushort onion = 50;
+        var estate = new EstateKey(340, 11, 56);
+        var roster = new AccessRoster([new RosterEstate(estate, "test")]);
+        var estates = new[] { new EstateRecord { Key = estate, Nickname = "FC Estate" } };
+
+        try
+        {
+            WindowFormat.TwelveHourClock = true;
+
+            // 1. Krakka Root bed 1 sown Sat 6:52 am, stage 1, checked Sat 8:00 am
+            var satSow = ClockCst("2026-11-07T06:52:00");
+            var bed = Seed.Plant(new ClaimedBed { Estate = estate, MapKey = 100, PatchOrdinal = 0, BedSlot = 0 }, satSow, krakka, stage: 1);
+            var satCheck = ClockCst("2026-11-07T08:00:00");
+            var satCard = GardenBoard.Cards(estates, [bed], roster, tables, satCheck).Single();
+            Assert.Equal(
+                "Krakka Root · Bed 1 · stage 1\nWater by Sun 6:52 am (22h 52m)\nRipe ~Tue 6:52 am",
+                WindowFormat.CellHover(satCard.Patches[0].Cells[0], isPot: false, "Krakka Root", satCheck));
+
+            // 2. Same bed checked Sun 9:52 am (3h past wilt, 21h before wither)
+            var sunCheck = ClockCst("2026-11-08T09:52:00");
+            var sunCard = GardenBoard.Cards(estates, [bed], roster, tables, sunCheck).Single();
+            Assert.Equal(
+                "Krakka Root · Bed 1 · stage 1\nWilting · dies ~Mon 6:52 am\nRipe ~Tue 6:52 am",
+                WindowFormat.CellHover(sunCard.Patches[0].Cells[0], isPot: false, "Krakka Root", sunCheck));
+
+            // 3. Onion pot ripe by the clock (sown Sat 2:18 pm, 240h grow, checked 242h later away from room)
+            var potSow = ClockCst("2026-11-07T14:18:00");
+            var pot = Seed.Tend(
+                Seed.Plant(new ClaimedBed { Estate = estate, MapKey = 126, PatchOrdinal = 126, BedSlot = 0, IsPot = true }, potSow, onion, stage: 3),
+                potSow.AddHours(230), onion);
+            var potCheck = potSow.AddHours(242);
+            var potCard = GardenBoard.Cards(estates, [pot], roster, tables, potCheck).Single();
+            Assert.Equal(
+                "Thavnairian Onion · Pot\nRipe (by clock)",
+                WindowFormat.CellHover(potCard.Patches.Single().Cells[0], isPot: true, "Thavnairian Onion", potCheck));
+
+            // 4. Empty bed 1
+            var emptied = Seed.Plant(new ClaimedBed { Estate = estate, MapKey = 100, PatchOrdinal = 0, BedSlot = 0 }, satSow, krakka, stage: 1);
+            emptied.Rebase(RebaseReason.HarvestWitnessed, cut: satCheck);
+            var emptyCard = GardenBoard.Cards(estates,
+                [emptied, Seed.Plant(new ClaimedBed { Estate = estate, MapKey = 100, PatchOrdinal = 0, BedSlot = 1 }, satSow, krakka, stage: 1)],
+                roster, tables, satCheck).Single();
+            Assert.Equal(
+                "Bed 1 · Empty",
+                WindowFormat.CellHover(emptyCard.Patches[0].Cells[0], isPot: false, "", satCheck));
+
+            // 5. Dead onion pot
+            var deadPot = Seed.Sight(
+                Seed.Plant(new ClaimedBed { Estate = estate, MapKey = 127, PatchOrdinal = 127, BedSlot = 0, IsPot = true }, potSow, onion, stage: 0),
+                potSow.AddHours(60), onion, stage: 5);
+            var deadCard = GardenBoard.Cards(estates, [deadPot], roster, tables, potSow.AddHours(61)).Single();
+            Assert.Equal(
+                "Thavnairian Onion · Pot\nDead · clear to replant",
+                WindowFormat.CellHover(deadCard.Patches.Single().Cells[0], isPot: true, "Thavnairian Onion", potSow.AddHours(61)));
+        }
+        finally
+        {
+            WindowFormat.TwelveHourClock = false;
+        }
+    }
+
+    [Fact]
+    public void CellHoverCoversEveryContainerStateAndUncertainRipeWindow()
+    {
+        var tables = DomainTables.Load();
+        const ushort krakka = 49;
+        const ushort sunflowers = 103;
+        var estate = new EstateKey(340, 11, 56);
+        var roster = new AccessRoster([new RosterEstate(estate, "test")]);
+        var estates = new[] { new EstateRecord { Key = estate, Nickname = "FC Estate" } };
+        var central = TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time");
+
+        // Simple 1-line and 2-line states
+        var emptyCell = ContainerCell.Unclaimed(0);
+        Assert.Equal("Bed 1 · Nothing recorded", WindowFormat.CellHover(emptyCell, isPot: false, "", Now));
+        Assert.Equal("Bed 2 · Contents not read yet", WindowFormat.CellHover(emptyCell with { Position = 1, Look = ContainerLook.Unread }, isPot: false, "", Now));
+        Assert.Equal("Pot · Reads empty", WindowFormat.CellHover(emptyCell with { Position = 3, Look = ContainerLook.ReadsEmpty }, isPot: true, "", Now));
+        Assert.Equal("Krakka Root · Bed 1\nRipe",
+            WindowFormat.CellHover(emptyCell with { Look = ContainerLook.Ripe, Species = krakka }, isPot: false, "Krakka Root", Now));
+        Assert.Equal("Thavnairian Onion · Pot\nDead (by clock) · clear to replant",
+            WindowFormat.CellHover(emptyCell with { Look = ContainerLook.Dead, ByClock = true }, isPot: true, "Thavnairian Onion", Now));
+
+        // Sighted growing without sow or tend -> MissingClock caution + estimated ripe range
+        var sighted = Seed.Sight(new ClaimedBed { Estate = estate, MapKey = 100, PatchOrdinal = 0, BedSlot = 2 },
+            ClockCst("2026-11-08T10:00:00"), krakka, stage: 2);
+        var sightedCard = GardenBoard.Cards(estates, [sighted], roster, tables, ClockCst("2026-11-08T11:00:00")).Single();
+        var sightedHover = WindowFormat.CellHover(sightedCard.Patches[0].Cells[2], isPot: false, "Krakka Root",
+            ClockCst("2026-11-08T11:00:00"));
+        Assert.StartsWith("Krakka Root · Bed 3 · stage 2\nNo watering or sowing recorded\nRipe ~", sightedHover);
+        Assert.EndsWith(" (estimated)", sightedHover);
+
+        // SeenFine pot -> Water soon · seen fine X ago
+        var seenFinePot = new ClaimedBed { Estate = estate, MapKey = 10, PatchOrdinal = 10, BedSlot = 0, IsPot = true };
+        Seed.Sight(seenFinePot, ClockCst("2026-11-08T10:00:00"), krakka, stage: 2);
+        seenFinePot.SightWilt(ClockCst("2026-11-08T10:00:00"), wilting: false, stage: 2);
+        var fineCheck = ClockCst("2026-11-08T10:15:00");
+        var fineCard = GardenBoard.Cards(estates, [seenFinePot], roster, tables, fineCheck).Single();
+        Assert.StartsWith("Krakka Root · Pot · stage 2\nWater soon · seen fine 15m ago\nRipe ~",
+            WindowFormat.CellHover(fineCard.Patches.Single().Cells[0], isPot: true, "Krakka Root", fineCheck));
+
+        // WaterSoon (normal) + Dying + OutlivedClock + NeverWilts + WiltShown
+        var waterSoonCell = emptyCell with
+        {
+            Position = 0, Look = ContainerLook.WaterSoon, Stage = 1, Species = krakka,
+            WaterBy = ClockCst("2026-11-08T14:00:00"),
+        };
+        Assert.Equal("Krakka Root · Bed 1 · stage 1\nWater soon · by Sun 14:00 (3h 0m)",
+            WindowFormat.CellHover(waterSoonCell, isPot: false, "Krakka Root", ClockCst("2026-11-08T11:00:00")));
+
+        var dyingCell = emptyCell with
+        {
+            Position = 0, Look = ContainerLook.Dying, Stage = 1, Species = krakka,
+            DiesAt = ClockCst("2026-11-09T06:00:00"),
+        };
+        Assert.Equal("Krakka Root · Bed 1 · stage 1\nDying · dies ~Mon 06:00",
+            WindowFormat.CellHover(dyingCell, isPot: false, "Krakka Root", ClockCst("2026-11-08T20:00:00")));
+        Assert.Equal("Krakka Root · Bed 1 · stage 1\nDying · may already be lost",
+            WindowFormat.CellHover(dyingCell, isPot: false, "Krakka Root", ClockCst("2026-11-09T08:00:00")));
+
+        var wiltShownCell = emptyCell with
+        {
+            Position = 1, Look = ContainerLook.Wilting, Stage = 1, Species = krakka,
+            WiltShown = true, WiltSeenAt = ClockCst("2026-11-08T10:48:00"),
+        };
+        Assert.Equal("Krakka Root · Pot · stage 1\nWilting · seen 12m ago",
+            WindowFormat.CellHover(wiltShownCell, isPot: true, "Krakka Root", ClockCst("2026-11-08T11:00:00")));
+        Assert.Equal("Krakka Root · Pot · stage 1\nWilting · water now",
+            WindowFormat.CellHover(wiltShownCell with { WiltSeenAt = null }, isPot: true, "Krakka Root", ClockCst("2026-11-08T11:00:00")));
+
+        Assert.Equal("Krakka Root · Bed 1 · stage 3\nOutlived clock · no deadline",
+            WindowFormat.CellHover(emptyCell with { Look = ContainerLook.Growing, Stage = 3, OutlivedClock = true },
+                isPot: false, "Krakka Root", Now));
+        Assert.Equal("Sunflowers · Pot · stage 2\nNever wilts",
+            WindowFormat.CellHover(emptyCell with { Look = ContainerLook.Growing, Stage = 2, Species = sunflowers, NeverWilts = true },
+                isPot: true, "Sunflowers", Now));
+
+        // Explicit TimeZoneInfo converts UTC instants on the cell into the reader's local clock
+        var utcCheck = DateTimeOffset.Parse("2026-11-08T18:00:00Z"); // 12:00 CST
+        var utcCell = waterSoonCell with { WaterBy = DateTimeOffset.Parse("2026-11-08T21:00:00Z") }; // 15:00 CST
+        Assert.Equal("Krakka Root · Bed 1 · stage 1\nWater soon · by Sun 15:00 (3h 0m)",
+            WindowFormat.CellHover(utcCell, isPot: false, "Krakka Root", utcCheck, central));
+    }
 }

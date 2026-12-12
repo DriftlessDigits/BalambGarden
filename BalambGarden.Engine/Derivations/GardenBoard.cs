@@ -23,23 +23,24 @@ public enum ContainerLook { Unclaimed, Unread, Empty, Growing, WaterSoon, Wiltin
 /// <summary>One container of the garden picture, with what its hover needs. <see cref="Position"/>
 /// is the bed's slot (0-7) in a patch, or the pot's map key among the pots. <see cref="WaterBy"/>
 /// and <see cref="DiesAt"/> (when the plant withers if nobody waters) are null wherever the wilt
-/// clock makes no claim; <see cref="TendUnheard"/> marks a growing bed or pot whose deadline (if
-/// any) rests on its sowing, no watering recorded. <see cref="WiltShown"/> marks a pot whose wilt
+/// clock makes no claim; <see cref="MissingClock"/> marks a growing bed or pot that genuinely has
+/// no water clock (neither a sowing nor a watering on record, or a planting that outlived its
+/// clock without a recorded watering). <see cref="WiltShown"/> marks a pot whose wilt
 /// the game itself showed: the live read in its room, or (with <see cref="WiltSeenAt"/>, when the
 /// game last showed it) the sighting its record keeps. <see cref="NeverWilts"/> marks a plant with
 /// no wilt hours in the crop table (the flowerpot flowers): no clock, by its nature.
 /// <see cref="SeenDeadAt"/> is when the read that showed a <see cref="ContainerLook.Dead"/> plant
 /// was taken (the record keeps only the newest read, so it is the last time it was seen dead).
 /// <see cref="SeenFineAt"/> is set on a pot whose clock rests on the seen-fine floor alone (rethink
-/// slice 21): when the room last showed it fine, the "?" over its cell, and its hover's words.
+/// slice 21): when the room last showed it fine.
 /// <see cref="ByClock"/> marks a ripe, wilting, dying or dead look the clock alone holds (spec ruling
-/// 24): the game never showed it, and the window draws it hollow; <see cref="ClockSince"/> is when
+/// 24, drawn with `~`); <see cref="ClockSince"/> is when
 /// that state began by the clock. <see cref="OutlivedClock"/>: a bed read alive after its clock's
 /// death time, so no water claim until a watering is recorded. <see cref="Clock"/> is the planting's
-/// clock where one speaks (its sowing, grow hours and dying point, for the hover);
+/// clock where one speaks (its sowing, grow hours and dying point);
 /// <see cref="SeenRipeAt"/> when the read that showed it ripe was taken.</summary>
 public sealed record ContainerCell(
-    int Position, ContainerLook Look, ushort Species, byte Stage, bool TendUnheard,
+    int Position, ContainerLook Look, ushort Species, byte Stage, bool MissingClock,
     DateTimeOffset? WaterBy, EtaWindow? Ripe, ClaimedBed? Bed, DateTimeOffset? DiesAt = null,
     DateTimeOffset? WiltSeenAt = null, bool WiltShown = false, bool NeverWilts = false,
     DateTimeOffset? SeenDeadAt = null, DateTimeOffset? SeenFineAt = null,
@@ -47,7 +48,7 @@ public sealed record ContainerCell(
     PlantClock? Clock = null, DateTimeOffset? SeenRipeAt = null)
 {
     public static ContainerCell Unclaimed(int slot) => new(slot, ContainerLook.Unclaimed,
-        Species: 0, Stage: 0, TendUnheard: false, WaterBy: null, Ripe: null, Bed: null);
+        Species: 0, Stage: 0, MissingClock: false, WaterBy: null, Ripe: null, Bed: null);
 }
 
 /// <summary>The garden picture of one patch (<see cref="Ordinal"/> set; always
@@ -103,12 +104,10 @@ public sealed record Standing(EstateKey Estate, bool Inside, IReadOnlyDictionary
 /// nothing carries a clock, with <see cref="FirstToWilt"/> the beds and pots whose deadline it is;
 /// <see cref="Thirst"/> is the worst look among them all (dying, wilting, water soon, or growing),
 /// with <see cref="Worst"/> the beds and pots that wear it (none while growing).
-/// <see cref="TendUnheard"/> counts the growing beds and pots with no watering recorded. The
-/// chips: <see cref="Water"/> beds and pots due within <see cref="GardenBoard.ChipSpan"/> of the deadline
-/// (or of now, once it has passed), <see cref="Harvest"/> containers ripe now or whose ripe
-/// window opens within the span (<see cref="RipeNow"/> of them seen ripe), <see cref="Replant"/>
-/// containers to sow: the ones the plugin knows were emptied and the <see cref="Dead"/> ones, which
-/// need clearing first (rethink slice 23). <see cref="PotsWilting"/> counts the pots the game
+/// <see cref="MissingClock"/> counts the growing beds and pots with neither a sowing nor a
+/// watering on record (or that outlived their clock without a watering).
+/// <see cref="RipeNow"/> counts containers ripe now (seen or by the clock),
+/// <see cref="Dead"/> the containers that are dead. <see cref="PotsWilting"/> counts the pots the game
 /// showed wilting (ruling 4, rethink slice 19): in the room the player stands in, the live map's;
 /// anywhere else, the pots this install last saw wilting and has not heard watered, harvested or
 /// replanted since, with <see cref="PotsWiltingSeenAt"/> the newest of those sightings (null on the
@@ -122,8 +121,8 @@ public sealed record Standing(EstateKey Estate, bool Inside, IReadOnlyDictionary
 /// container wearing the worst look wears it on the clock's word alone.</summary>
 public sealed record VisitCard(
     EstateRecord Estate, DateTimeOffset? WaterBy, ContainerCount FirstToWilt, ContainerLook Thirst,
-    ContainerCount Worst, ContainerCount TendUnheard,
-    ContainerCount Water, int Harvest, int RipeNow, int Replant, ContainerCount Dead,
+    ContainerCount Worst, ContainerCount MissingClock,
+    int RipeNow, ContainerCount Dead,
     int PotsWilting, DateTimeOffset? PotsWiltingSeenAt,
     IReadOnlyList<RipeGroup> Ripe, IReadOnlyList<PatchPicture> Patches, TimelineLane Lane,
     SeenFineDeadline? DeadlineSeenFine = null,
@@ -193,11 +192,6 @@ public static partial class GardenBoard
     /// <summary>Every outdoor patch is eight beds.</summary>
     public const int PatchSlots = 8;
 
-    /// <summary>How far past the card's deadline a bed still counts toward the water chip, and how
-    /// soon a ripe window must open to count toward the harvest chip: the visit you make for the
-    /// first deadline is the visit that waters and harvests these too. Tunable on the bench.</summary>
-    public static readonly TimeSpan ChipSpan = TimeSpan.FromHours(24);
-
     /// <summary>Crops whose earliest ripe times fall within this of a group's first crop join that
     /// group. Tunable on the bench.</summary>
     public static readonly TimeSpan RipeGroupSpan = TimeSpan.FromHours(3);
@@ -240,12 +234,15 @@ public static partial class GardenBoard
         DomainTables tables, DateTimeOffset now, Standing? standing = null, Func<ClaimedBed, bool>? held = null)
     {
         held ??= _ => false;
-        return estates
-            .Where(e => roster.Covers(e.Key))
+        var covered = estates.Where(e => roster.Covers(e.Key)).ToList();
+        if (standing is { } here && roster.Covers(here.Estate) && covered.All(e => e.Key != here.Estate))
+            covered.Add(new EstateRecord { Key = here.Estate });
+
+        return covered
             .Select(e => (Estate: e, Beds: beds.Where(b => b.Estate == e.Key).ToList()))
-            .Where(e => e.Beds.Any(Planted))
+            .Where(e => e.Beds.Any(Planted) || (standing is { } s && s.Estate == e.Estate.Key))
             .Select(e => Card(e.Estate, e.Beds, tables, now,
-                standing is { } s && s.Estate == e.Estate.Key ? s : null, held))
+                standing is { } st && st.Estate == e.Estate.Key ? st : null, held))
             .OrderBy(c => standing is null || c.Estate.Key != standing.Estate)
             .ThenBy(c => c.WaterBy is null)
             .ThenBy(c => c.WaterBy is null && c.RipeNow == 0)
@@ -283,17 +280,13 @@ public static partial class GardenBoard
         // Beds and pots alike carry the clock (ruling 23): the deadline is the earliest of them all.
         var cells = patches.SelectMany(p => p.Cells).Where(c => c.Bed is not null).ToList();
         var bedCells = cells.Where(c => !c.Bed!.IsPot).ToList();
+        var potCells = cells.Where(c => c.Bed!.IsPot).ToList();
         var waterBy = cells.Select(c => c.WaterBy).Where(t => t is not null).Min();
         var firstToWilt = waterBy is null ? [] : cells.Where(c => c.WaterBy == waterBy).ToList();
         // The worst water look here, the deadline's colour.
         var thirst = Thirsts.FirstOrDefault(look => cells.Any(c => c.Look == look), ContainerLook.Growing);
 
-        // A deadline already behind us is no reason to leave out the ones due in the next hours:
-        // the visit happens now at the earliest.
-        var waterCut = (waterBy is { } w && w > now ? w : now) + ChipSpan;
-        var water = cells.Where(c => c.WaterBy is { } t && t <= waterCut);
         var ripeNow = cells.Count(c => c.Look == ContainerLook.Ripe);
-        var harvest = ripeNow + cells.Count(c => c.Ripe is { } r && r.Earliest <= now + ChipSpan);
 
         var ripe = BedRipeGroups(bedCells)
             .Concat(PotsRipeGroup(cells.Where(c => c.Bed!.IsPot)))
@@ -316,21 +309,25 @@ public static partial class GardenBoard
             : null;
         var barFrom = seenFine?.SeenAt ?? (barSetter is null ? null : ClockWiltSource.RecordedStart(barSetter.Bed!));
 
+        var bedRipeNow = RipeNowMarks(LaneRow.Beds, bedCells, now).ToList();
+        var potRipeNow = RipeNowMarks(LaneRow.Pots, potCells, now).ToList();
+        var bedRipeSet = bedRipeNow.SelectMany(m => m.Crops).ToHashSet();
+        var potRipeSet = potRipeNow.SelectMany(m => m.Crops).ToHashSet();
+
         return new VisitCard(estate, waterBy,
             FirstToWilt: ContainerCount.Of(firstToWilt),
             Thirst: thirst,
             Worst: thirst == ContainerLook.Growing ? ContainerCount.None : ContainerCount.Of(cells.Where(c => c.Look == thirst)),
-            TendUnheard: ContainerCount.Of(cells.Where(c => c.TendUnheard)),
-            Water: ContainerCount.Of(water), harvest, ripeNow,
-            Replant: cells.Count(c => c.Look is ContainerLook.Empty or ContainerLook.Dead or ContainerLook.ReadsEmpty),
+            MissingClock: ContainerCount.Of(cells.Where(c => c.MissingClock)),
+            ripeNow,
             Dead: ContainerCount.Of(cells.Where(c => c.Look == ContainerLook.Dead)),
             PotsWilting: potsWilting.Count,
             PotsWiltingSeenAt: potsWilting.Select(c => c.WiltSeenAt).Max(),
             ripe, patches, new TimelineLane(
                 barFrom,
-                RipeNowMarks(LaneRow.Beds, bedCells, now)
-                    .Concat(RipeNowMarks(LaneRow.Pots, cells.Where(c => c.Bed!.IsPot), now))
-                    .Concat(ripe.Select(Mark))
+                bedRipeNow
+                    .Concat(potRipeNow)
+                    .Concat(ripe.Select(g => LaneWindowMark(g, g.IsPots ? potRipeSet : bedRipeSet, now)).OfType<LaneMark>())
                     .Where(m => m.From <= Span(now).To)
                     .ToList(),
                 FromSowing: barSetter is not null && barSetter.Bed!.LastTended is null,
@@ -344,6 +341,19 @@ public static partial class GardenBoard
     /// <summary>The water looks a card's thirst can take, worst first.</summary>
     private static readonly ContainerLook[] Thirsts = [ContainerLook.Dying, ContainerLook.Wilting, ContainerLook.WaterSoon];
 
+    /// <summary>A ripe group as a lane mark, skipping crops already marked ripe now on the same row
+    /// when the group's window has already opened (simplification ruling 5).</summary>
+    private static LaneMark? LaneWindowMark(RipeGroup group, HashSet<ushort> ripeOnRow, DateTimeOffset now)
+    {
+        if (group.Window.Earliest > now || !group.Crops.Any(c => ripeOnRow.Contains(c.Species)))
+            return Mark(group);
+
+        var remaining = group.Crops.Where(c => !ripeOnRow.Contains(c.Species)).ToList();
+        return remaining.Count == 0
+            ? null
+            : Mark(new RipeGroup(group.IsPots, remaining[0].Window, remaining));
+    }
+
     /// <summary>A card's ripe group as a lane mark: its provenance decides the drawing.</summary>
     private static LaneMark Mark(RipeGroup group) => new(
         group.IsPots ? LaneRow.Pots : LaneRow.Beds,
@@ -356,17 +366,19 @@ public static partial class GardenBoard
         group.Window.Earliest, group.Window.Latest,
         group.Crops.Select(c => c.Species).ToList(), group);
 
-    /// <summary>The "ripe now" marks for a row: one for what is seen ripe, one for what the clock
-    /// alone holds ripe (spec ruling 24), each when anything on the row is.</summary>
+    /// <summary>The "ripe now" marks for a row: one for what is seen ripe, and one for what the
+    /// clock alone holds ripe among crops not already seen ripe (spec ruling 24).</summary>
     private static IEnumerable<LaneMark> RipeNowMarks(LaneRow row, IEnumerable<ContainerCell> cells, DateTimeOffset now)
     {
         var ripe = cells.Where(c => c.Look == ContainerLook.Ripe).ToList();
-        foreach (var (byClock, kind) in new[] { (false, LaneMarkKind.RipeNow), (true, LaneMarkKind.RipeByClock) })
-        {
-            var crops = ripe.Where(c => c.ByClock == byClock).Select(c => c.Species).Distinct().Order().ToList();
-            if (crops.Count > 0)
-                yield return new LaneMark(row, kind, now, now, crops);
-        }
+        var seen = ripe.Where(c => !c.ByClock).Select(c => c.Species).Distinct().Order().ToList();
+        if (seen.Count > 0)
+            yield return new LaneMark(row, LaneMarkKind.RipeNow, now, now, seen);
+
+        var seenSet = seen.ToHashSet();
+        var byClock = ripe.Where(c => c.ByClock && !seenSet.Contains(c.Species)).Select(c => c.Species).Distinct().Order().ToList();
+        if (byClock.Count > 0)
+            yield return new LaneMark(row, LaneMarkKind.RipeByClock, now, now, byClock);
     }
 
     /// <summary>A pot's wilt. The cell comes in wearing its clock's look (ruling 23); where the game
@@ -382,7 +394,7 @@ public static partial class GardenBoard
         ClaimedBed pot, ContainerCell cell, IReadOnlyDictionary<int, PotReading>? liveIndoor)
     {
         var shownLook = cell.Look == ContainerLook.Dying ? ContainerLook.Dying : ContainerLook.Wilting;
-        var shown = cell with { Look = shownLook, WiltShown = true, SeenFineAt = null, ByClock = false };
+        var shown = cell with { Look = shownLook, WiltShown = true, SeenFineAt = null, ByClock = false, MissingClock = false };
 
         if (liveIndoor is not null)
         {
@@ -442,7 +454,7 @@ public static partial class GardenBoard
         // Where the player stands, the live map showing it empty wins over the record (rethink
         // slice 5); a held container keeps the clock's word (the look rule).
         if (ReadsEmptyNow(bed, here, held))
-            return new ContainerCell(position, ContainerLook.ReadsEmpty, Species: 0, Stage: 0, TendUnheard: false,
+            return new ContainerCell(position, ContainerLook.ReadsEmpty, Species: 0, Stage: 0, MissingClock: false,
                 WaterBy: null, Ripe: null, bed);
 
         if (bed.Latest is not { } latest)
@@ -450,7 +462,7 @@ public static partial class GardenBoard
             // Known empty only when something emptied it (a fence); a record that exists only
             // because a tend was heard before any read has simply never been read.
             var look = bed.PlantingResetAt is null ? ContainerLook.Unread : ContainerLook.Empty;
-            return new ContainerCell(position, look, Species: 0, Stage: 0, TendUnheard: false,
+            return new ContainerCell(position, look, Species: 0, Stage: 0, MissingClock: false,
                 WaterBy: null, Ripe: null, bed);
         }
 
@@ -462,7 +474,7 @@ public static partial class GardenBoard
         // growing, no ripe window and no water claim, until a later read replaces it.
         if (bed.ReadsDead)
             return new ContainerCell(position, ContainerLook.Dead, latest.SpeciesIndex, latest.Stage,
-                TendUnheard: false, WaterBy: null, Ripe: null, bed, SeenDeadAt: latest.At);
+                MissingClock: false, WaterBy: null, Ripe: null, bed, SeenDeadAt: latest.At);
 
         var crop = tables.CropBySpeciesIndex(latest.SpeciesIndex);
         var ripe = latest.Stage >= GardenStage.Ripe;
@@ -485,10 +497,12 @@ public static partial class GardenBoard
             ? StageModel.RipeWindow(bed, growHours)?.Window
             : null;
 
+        var waterBy = crop is null ? null : ClockWiltSource.WaterBy(bed, crop);
+
         // No crop row, no wilt hours: the flowerpot flowers, which never wilt (ruling 23).
         return new ContainerCell(position, grown, latest.SpeciesIndex, latest.Stage,
-            TendUnheard: !ripe && crop is not null && ClockWiltSource.TendUnheard(bed),
-            WaterBy: crop is null ? null : ClockWiltSource.WaterBy(bed, crop),
+            MissingClock: !ripe && crop is not null && waterBy is null,
+            WaterBy: waterBy,
             window, bed,
             DiesAt: crop is null ? null : ClockWiltSource.DiesAt(bed, crop),
             NeverWilts: crop is null && tables.GrowHours(latest.SpeciesIndex) is not null,
@@ -507,12 +521,12 @@ public static partial class GardenBoard
         {
             case PlantState.Dead:
                 return new ContainerCell(position, ContainerLook.Dead, latest.SpeciesIndex, latest.Stage,
-                    TendUnheard: false, WaterBy: null, Ripe: null, bed,
+                    MissingClock: false, WaterBy: null, Ripe: null, bed,
                     SeenDeadAt: belief.ByClock ? null : latest.At,
                     ByClock: belief.ByClock, ClockSince: belief.Since, Clock: clock);
             case PlantState.Ripe:
                 return new ContainerCell(position, ContainerLook.Ripe, latest.SpeciesIndex, latest.Stage,
-                    TendUnheard: false, WaterBy: null, Ripe: null, bed,
+                    MissingClock: false, WaterBy: null, Ripe: null, bed,
                     ByClock: belief.ByClock, ClockSince: belief.Since, Clock: clock,
                     SeenRipeAt: belief.ByClock ? null : latest.At);
         }
@@ -520,7 +534,7 @@ public static partial class GardenBoard
         var window = StageModel.RipeWindow(bed, clock.Crop.GrowHours)?.Window;
         if (belief.OutlivedClock)
             return new ContainerCell(position, ContainerLook.Growing, latest.SpeciesIndex, latest.Stage,
-                TendUnheard: true, WaterBy: null, window, bed, OutlivedClock: true, Clock: clock);
+                MissingClock: true, WaterBy: null, window, bed, OutlivedClock: true, Clock: clock);
 
         // A pot whose clock start is its seen-fine floor, later than anything recorded (slice 21).
         var onSeenFineFloor = clock.Start > (bed.LastTended ?? clock.SownAt);
@@ -530,7 +544,7 @@ public static partial class GardenBoard
               : ContainerLook.Wilting
             : now >= clock.WaterSoonAt ? ContainerLook.WaterSoon : ContainerLook.Growing;
         return new ContainerCell(position, look, latest.SpeciesIndex, latest.Stage,
-            TendUnheard: ClockWiltSource.TendUnheard(bed),
+            MissingClock: false,
             WaterBy: clock.WiltAt, window, bed,
             DiesAt: clock.DeathAt,
             SeenFineAt: onSeenFineFloor ? bed.SeenFineAt : null,

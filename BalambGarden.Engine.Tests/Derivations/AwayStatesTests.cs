@@ -132,11 +132,10 @@ public class AwayStatesTests
         var card = Card([bed], Cst("2026-11-12T20:00:00"));
 
         Assert.Null(card.WaterBy);
-        Assert.Equal(0, card.Water.Total);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
         Assert.Equal(0, card.Worst.Total);
         Assert.Null(card.Lane.WaterFrom);
-        Assert.Equal((1, 1, 1), (card.RipeNow, card.RipeByClock, card.Harvest));
+        Assert.Equal((1, 1), (card.RipeNow, card.RipeByClock));
         var mark = Assert.Single(card.Lane.Marks);
         Assert.Equal(LaneMarkKind.RipeByClock, mark.Kind);
     }
@@ -208,7 +207,6 @@ public class AwayStatesTests
         var cell = Only(card);
         Assert.Equal((ContainerLook.Ripe, true), (cell.Look, cell.ByClock));
         Assert.Null(card.WaterBy);
-        Assert.Equal(0, card.Water.Total);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
         Assert.Equal(1, card.RipeByClock);
     }

@@ -101,7 +101,6 @@ public class RoomRereadCensusTests
         Assert.Equal([new SightingChange(131, 0, SyncKind.Ripe, Onion, 4)], changes);
         Assert.Equal(ContainerLook.Ripe, Cell(after, 131).Look);
         Assert.Equal(1, after.RipeNow);
-        Assert.Equal(1, after.Harvest);
     }
 
     private static readonly DateTimeOffset SeenDead = DateTimeOffset.Parse("2026-11-12T01:32:00Z");   // 19:32:00 local, the arrival read
@@ -138,24 +137,27 @@ public class RoomRereadCensusTests
         Assert.Null(Pot(FcRoom, 0).Latest);
         Assert.Equal(ContainerLook.Empty, Cell(card, 0).Look);
         Assert.Equal(ContainerLook.Dead, Cell(card, 1).Look);
-        Assert.Equal(2, card.Replant);            // the emptied and the dead
         Assert.Equal(1, card.Dead.Total);
     }
 
-    [Fact] // the 19:32 scene: both dead pots disposed of by hand, the card shown until he left and came back
-    public void AReReadAfterBothDisposalsEmptiesBothAndTheRoomLeavesTheGardenTab()
+    [Fact] // the 19:32 scene: both dead pots disposed of by hand; standing in the room keeps the empty here card, leaving hides it (simplify ruling 5)
+    public void AReReadAfterBothDisposalsEmptiesBothAndKeepsTheEmptyHereCardWhileInside()
     {
         TwoDeadPots();
 
         var cleared = new Dictionary<int, PotReading> { [0] = Decode(Zeroed), [1] = Decode(Zeroed) };
         var rebases = new List<RebaseEvent>();
         Read(FcRoom, Disposed.AddSeconds(2), cleared, rebases: rebases);
-        var cards = GardenBoard.Cards([new EstateRecord { Key = FcRoom, Nickname = "FC Room" }], store.Beds,
-            new AccessRoster([new RosterEstate(FcRoom, "test")]), T, Disposed.AddSeconds(2),
+        var estates = new[] { new EstateRecord { Key = FcRoom, Nickname = "FC Room" } };
+        var roster = new AccessRoster([new RosterEstate(FcRoom, "test")]);
+        var inside = GardenBoard.Cards(estates, store.Beds, roster, T, Disposed.AddSeconds(2),
             new Standing(FcRoom, Inside: true, cleared));
+        var away = GardenBoard.Cards(estates, store.Beds, roster, T, Disposed.AddSeconds(2));
 
         Assert.Equal([RebaseReason.ReadsEmpty, RebaseReason.ReadsEmpty], rebases.Select(r => r.Reason));
-        Assert.Empty(cards);                      // nothing planted there now: no card (spec ruling 5)
+        var hereCard = Assert.Single(inside);
+        Assert.Equal([ContainerLook.Empty, ContainerLook.Empty], hereCard.Patches.Single().Cells.Select(c => c.Look));
+        Assert.Empty(away);                       // nothing planted there now and standing away: no card
     }
 
     [Fact]
