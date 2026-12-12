@@ -34,7 +34,7 @@ internal sealed class ReplantPlan
         var plan = new ReplantPlan();
         foreach (var bed in Plugin.Garden.Census.LedgerBeds)
         {
-            if (bed.Estate != estate || bed.PatchOrdinal != patchOrdinal || bed.IsPot)
+            if (bed.Estate != estate || bed.PatchOrdinal != patchOrdinal || bed.IsPot || bed.IsRetired)
                 continue;
             if (bed.Latest is not { SpeciesIndex: not 0 } latest)
                 continue;

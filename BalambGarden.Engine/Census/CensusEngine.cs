@@ -152,6 +152,9 @@ public sealed class CensusEngine(LedgerStore ledger)
                     reading.SpeciesIndex, reading.Stage));
             }
 
+            if (mayRecord && reading.SpeciesIndex > 0 && reading.Stage < GardenStage.Dead)
+                bed.RetiredAt = null;
+
             bed.Sight(at, reading.SpeciesIndex, reading.Stage, ObservationSource.MapSighting);
             if (isPot)
                 bed.SightWilt(at, PotWiltRule.Claims(reading.Wilt, reading.Stage), reading.Stage);
@@ -160,7 +163,10 @@ public sealed class CensusEngine(LedgerStore ledger)
         return count;
     }
 
-    public void Abandon(ClaimedBed bed) => ledger.Beds.Remove(bed);
+    /// <summary>Retires a container locally: keeps its row and all history intact while hiding it
+    /// from cards, pictures, timeline lanes, verdict, and arrival nudge until a sowing or a living
+    /// sighting brings it back.</summary>
+    public void Retire(ClaimedBed bed, DateTimeOffset at) => bed.RetiredAt = at;
 
     /// <summary>A pot's map entry vanishing is what a HARVEST looks like (08-15 receipt),
     /// so a recorded pot with a planting whose key is missing from a settled read has been

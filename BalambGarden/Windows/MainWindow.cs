@@ -606,7 +606,7 @@ public class MainWindow : Window, IDisposable
         }
         foreach (var bed in Plugin.Garden.Census.LedgerBeds)
         {
-            if (bed.Estate == estate && !bed.IsPot && bed.PatchOrdinal == ordinal)
+            if (bed.Estate == estate && !bed.IsPot && bed.PatchOrdinal == ordinal && !bed.IsRetired)
                 slots.Add(bed.BedSlot);
         }
         if (slots.Count == 0)
