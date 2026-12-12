@@ -349,4 +349,28 @@ public class ArrivalSettleTests
         Assert.Equal("arrival settle at Ward 12 Plot 58 (inside): first answered at 0s, 2 changes (last at 3s)",
             five.SummaryLog);
     }
+
+    [Fact]
+    public void LeaveWithTimestampReportsShortVisitSummaryAndDropsHolds()
+    {
+        var pot = Pot131(Arrival, stage: 3);
+        var settle = new ArrivalSettle(T);
+
+        settle.Arrived(Inside, [pot], Arrival);
+        Assert.True(settle.Holds(pot));
+        Assert.Equal("arrival settle at Ward 12 Plot 58 (inside): first answered at 0s, left at 2s, no change",
+            settle.Leave(Arrival.AddSeconds(2)));
+        Assert.False(settle.Active);
+        Assert.False(settle.Holds(pot));
+
+        settle.Arrived(Inside, [pot], Arrival);
+        var oneAt = Arrival.AddSeconds(1);
+        settle.Check(Inside, [Look(pot, oneAt, stage: 4)], oneAt);
+        Assert.Equal("arrival settle at Ward 12 Plot 58 (inside): first answered at 0s, left at 2s, 1 change (last at 1s)",
+            settle.Leave(Arrival.AddSeconds(2)));
+
+        settle.Arrived(Inside, [pot], Arrival);
+        Assert.Null(settle.Leave());
+        Assert.False(settle.Active);
+    }
 }

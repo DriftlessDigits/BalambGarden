@@ -107,7 +107,7 @@ internal sealed class ArrivalMapWatcher : IDisposable
             announcedEstate = null;
             CoveredHere = false;
             pendingArrival = null;
-            Settle.Leave();
+            LeaveSettle(DateTimeOffset.UtcNow);
             return;
         }
 
@@ -162,7 +162,7 @@ internal sealed class ArrivalMapWatcher : IDisposable
     internal void OnZoneLine()
     {
         pendingArrival = null;
-        Settle.Leave();
+        LeaveSettle(DateTimeOffset.UtcNow);
     }
 
     /// <summary>An own-hand gardening line that emits no receipt at a bed or pot: re-read the side
@@ -200,7 +200,9 @@ internal sealed class ArrivalMapWatcher : IDisposable
 
     /// <param name="reconcileAbsent">False for a settle re-read: it neither runs the vanished-pot
     /// verdict nor becomes the prior read that verdict corroborates against.</param>
-    internal void SightNow(bool reconcileAbsent = true)
+    /// <param name="guardWiltLag">True for background settle reads so a pot watered within
+    /// <see cref="CensusEngine.PotWiltLag"/> is not re-stamped wilting from a lagging map flag.</param>
+    internal void SightNow(bool reconcileAbsent = true, bool guardWiltLag = false)
     {
         lastSightAt = null;
         var estate = EstateSensor.Current();
@@ -237,7 +239,8 @@ internal sealed class ArrivalMapWatcher : IDisposable
             {
                 landed += garden.Census.OnMapSighting(estate, key,
                     [new BedReading(0, pot.SpeciesIndex, pot.Stage, pot.Extra, pot.Occupied) { Wilt = pot.Wilt }], now,
-                    isPot: true, mayRecord: CoveredHere, changes: changes, rebases: rebases);
+                    isPot: true, mayRecord: CoveredHere, changes: changes, rebases: rebases,
+                    guardWiltLag: guardWiltLag);
             }
             if (MintSightingReceipts(estate, isPot: true, changes, now) > 0)
                 garden.SaveReceipts();
@@ -269,7 +272,8 @@ internal sealed class ArrivalMapWatcher : IDisposable
             var rebases = new List<RebaseEvent>();
             foreach (var (key, beds) in LastOutdoor)
                 landed += garden.Census.OnMapSighting(estate, key, beds, now,
-                    mayRecord: CoveredHere, changes: changes, rebases: rebases);
+                    mayRecord: CoveredHere, changes: changes, rebases: rebases,
+                    awaitingSowSlot: slot => awaitingSow(key, slot));
             if (MintSightingReceipts(estate, isPot: false, changes, now) > 0)
                 garden.SaveReceipts();
             if (CoveredHere && landed > 0)
@@ -309,7 +313,17 @@ internal sealed class ArrivalMapWatcher : IDisposable
             .Select(p => p.PatchId)
             .FirstOrDefault();
 
-    public void Dispose() => OnZoneLine();
+    public void Dispose()
+    {
+        pendingArrival = null;
+        Settle.Leave();
+    }
+
+    private void LeaveSettle(DateTimeOffset at)
+    {
+        if (Settle.Leave(at) is { } summary)
+            Plugin.Log.Information($"[Census] {summary}");
+    }
 
     private IEnumerable<ClaimedBed> OnSide(RoomSide side)
         => garden.Ledger.Beds.Where(b => b.Estate == side.Estate && b.IsPot == side.Inside);
@@ -332,7 +346,7 @@ internal sealed class ArrivalMapWatcher : IDisposable
     private bool TryCompleteArrivalRead(EstateKey estate, bool inside, out TimeSpan firstAnswerDelay)
     {
         var target = new RoomSide(estate, inside);
-        Settle.Leave();
+        LeaveSettle(DateTimeOffset.UtcNow);
         if (pendingArrival?.Side != target)
             pendingArrival = (target, DateTimeOffset.UtcNow);
         SightNow();
@@ -356,12 +370,15 @@ internal sealed class ArrivalMapWatcher : IDisposable
         var here = CurrentSide();
         var now = DateTimeOffset.UtcNow;
 
+        if (Settle.Active && (here is null || here != Settle.Side))
+            LeaveSettle(now);
+
         if (Settle.Due(here, now))
         {
-            SightNow(reconcileAbsent: false);
+            SightNow(reconcileAbsent: false, guardWiltLag: true);
             if (CurrentSide() is not { } side || side != here)
             {
-                Settle.Leave();
+                LeaveSettle(DateTimeOffset.UtcNow);
                 return;
             }
             var outcome = Settle.Check(
@@ -380,7 +397,7 @@ internal sealed class ArrivalMapWatcher : IDisposable
         {
             var indoor = lastCensusIndoor;
             var outdoor = lastCensusOutdoor;
-            SightNow(reconcileAbsent: false);
+            SightNow(reconcileAbsent: false, guardWiltLag: true);
             Settle.ConsumeDispose();
             var side = here!;
             var changes = side.Inside

@@ -220,4 +220,66 @@ public class ArrivalSettleCensusTests
         Assert.Equal(["map key 1293: gone from the map", "map key 1313 bed 3: stage 2 -> 3", "map key 1313 bed 7: emptied"],
             ArrivalSettle.Changes(before, after));
     }
+
+    [Fact]
+    public void GuardedEmptyOutdoorReadSkipsRebaseWhileChainSowSettles()
+    {
+        census.Bind(House, patchOrdinal: 0, mapKey: 1313);
+        var bed = new ClaimedBed { Estate = House, MapKey = 1313, PatchOrdinal = 0, BedSlot = 2 };
+        store.Beds.Add(bed);
+        var sownAt = Arrival.AddSeconds(1);
+        bed.Plant(sownAt, Krakka, 0, Hand.Own, out _);
+
+        var rebases = new List<RebaseEvent>();
+        var awaiting = true;
+        census.OnMapSighting(House, 1313, [new BedReading(2, 0, 0, 0, false)], Arrival.AddSeconds(2),
+            mayRecord: true, rebases: rebases, awaitingSowSlot: slot => awaiting && slot == 2);
+
+        Assert.Empty(rebases);
+        Assert.Equal(sownAt, bed.PlantedAt);
+
+        awaiting = false;
+        census.OnMapSighting(House, 1313, [new BedReading(2, 0, 0, 0, false)], Arrival.AddSeconds(5),
+            mayRecord: true, rebases: rebases, awaitingSowSlot: slot => awaiting && slot == 2);
+
+        var reset = Assert.Single(rebases);
+        Assert.Equal(RebaseReason.ReadsEmpty, reset.Reason);
+        Assert.Null(bed.PlantedAt);
+    }
+
+    [Fact]
+    public void GuardedWiltReadInsideWaterLagKeepsPotCleanUntilLagPasses()
+    {
+        var pot = new ClaimedBed { Estate = House, MapKey = 131, PatchOrdinal = 131, BedSlot = 0, IsPot = true };
+        store.Beds.Add(pot);
+        census.Bind(House, 131, 131, isPot: true);
+        pot.Sight(Arrival, Onion, 2, ObservationSource.MapSighting);
+        pot.SightWilt(Arrival, wilting: true, stage: 2);
+
+        var wateredAt = Arrival.AddSeconds(1);
+        pot.Tend(wateredAt, Hand.Own, Onion);
+        Assert.Null(pot.WiltSeenAt);
+
+        // Guarded settle read 3s after watering still sees wilt=1 -> skipped, while Latest advances
+        var duringLag = wateredAt.AddSeconds(3);
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 1 }], duringLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Null(pot.WiltSeenAt);
+        Assert.Equal(3, pot.Latest!.Stage);
+
+        // Guarded clear read (wilt=0) 3s after watering still stamps SeenFineAt cleanly
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 0 }], duringLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Null(pot.WiltSeenAt);
+        Assert.Equal(duringLag, pot.SeenFineAt);
+
+        // Guarded wilting read 15s after watering (>= PotWiltLag) stamps WiltSeenAt normally
+        var afterLag = wateredAt.AddSeconds(15);
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 1 }], afterLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Equal(afterLag, pot.WiltSeenAt);
+    }
 }

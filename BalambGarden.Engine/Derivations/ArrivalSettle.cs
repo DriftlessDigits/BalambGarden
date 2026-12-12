@@ -25,7 +25,7 @@ public sealed class ArrivalSettle(DomainTables tables)
     public static readonly TimeSpan DisposeDelay = TimeSpan.FromSeconds(3);
 
     private readonly record struct BedId(EstateKey Estate, bool IsPot, int Key, int Patch, int Slot);
-    private readonly record struct Snapshot(bool Occupied, ushort Species, byte Stage, bool Wilting);
+    private readonly record struct RecordState(bool Occupied, ushort Species, byte Stage, bool Wilting);
 
     private readonly HashSet<BedId> holds = [];
     private RoomSide? side;
@@ -34,7 +34,7 @@ public sealed class ArrivalSettle(DomainTables tables)
     private int nextStep;
     private int changeCount;
     private int lastChangeSecond;
-    private Dictionary<BedId, Snapshot>? lastSnapshots;
+    private Dictionary<BedId, RecordState>? lastRecords;
     private IReadOnlyDictionary<int, PotReading>? lastIndoor;
     private IReadOnlyDictionary<int, IReadOnlyList<BedReading>>? lastOutdoor;
 
@@ -68,17 +68,32 @@ public sealed class ArrivalSettle(DomainTables tables)
         holds.Clear();
         lastIndoor = indoor is null ? null : new Dictionary<int, PotReading>(indoor);
         lastOutdoor = outdoor is null ? null : new Dictionary<int, IReadOnlyList<BedReading>>(outdoor);
-        lastSnapshots = indoor is null && outdoor is null ? CaptureSnapshots(list, at) : null;
+        lastRecords = indoor is null && outdoor is null ? CaptureRecords(list, at) : null;
 
         foreach (var bed in list)
             if (!AgreesWithClock(bed, at))
                 holds.Add(Id(bed));
     }
 
-    public void Leave()
+    public string? Leave(DateTimeOffset? at = null)
     {
+        string? summary = null;
+        if (at is { } leftAt && side is not null)
+        {
+            var elapsed = Math.Max(0, (int)Math.Round((leftAt - arrivedAt).TotalSeconds));
+            if (elapsed >= 1 || changeCount > 0)
+            {
+                var firstSec = Math.Max(0, (int)Math.Round(firstAnswerDelay.TotalSeconds));
+                var sideWord = side.Inside ? "inside" : "outside";
+                var changes = changeCount == 0
+                    ? "no change"
+                    : $"{changeCount} {(changeCount == 1 ? "change" : "changes")} (last at {lastChangeSecond}s)";
+                summary = $"arrival settle at {side.Estate.DisplayLabel()} ({sideWord}): first answered at {firstSec}s, left at {elapsed}s, {changes}";
+            }
+        }
         LeaveArrival();
         ConsumeDispose();
+        return summary;
     }
 
     private void LeaveArrival()
@@ -86,7 +101,7 @@ public sealed class ArrivalSettle(DomainTables tables)
         holds.Clear();
         side = null;
         nextStep = 0;
-        lastSnapshots = null;
+        lastRecords = null;
         lastIndoor = null;
         lastOutdoor = null;
     }
@@ -199,10 +214,11 @@ public sealed class ArrivalSettle(DomainTables tables)
             return diffs;
         }
 
-        var current = CaptureSnapshots(list, at);
-        var snapDiffs = lastSnapshots is null ? [] : SnapshotChanges(lastSnapshots, current).ToList();
-        lastSnapshots = current;
-        return snapDiffs;
+        // Test/record fallback used only when callers omit live indoor/outdoor map dictionaries.
+        var current = CaptureRecords(list, at);
+        var recordDiffs = lastRecords is null ? [] : RecordChanges(lastRecords, current).ToList();
+        lastRecords = current;
+        return recordDiffs;
     }
 
     /// <summary>What a re-read found changed in a room's pots, one phrase per pot, lowest key first.</summary>
@@ -256,23 +272,24 @@ public sealed class ArrivalSettle(DomainTables tables)
         return lines;
     }
 
-    private static Dictionary<BedId, Snapshot> CaptureSnapshots(IEnumerable<ClaimedBed> onSide, DateTimeOffset at)
+    // Test-only record comparison fallback when no live map dictionaries are passed.
+    private static Dictionary<BedId, RecordState> CaptureRecords(IEnumerable<ClaimedBed> onSide, DateTimeOffset at)
     {
-        var map = new Dictionary<BedId, Snapshot>();
+        var map = new Dictionary<BedId, RecordState>();
         foreach (var bed in onSide)
         {
             var occupied = bed.Latest is not null;
             var species = bed.Latest?.SpeciesIndex ?? 0;
             var stage = bed.Latest?.Stage ?? 0;
             var wilting = bed.IsPot && bed.WiltSeenAt == at;
-            map[Id(bed)] = new Snapshot(occupied, species, stage, wilting);
+            map[Id(bed)] = new RecordState(occupied, species, stage, wilting);
         }
         return map;
     }
 
-    private static IEnumerable<string> SnapshotChanges(
-        Dictionary<BedId, Snapshot> before,
-        Dictionary<BedId, Snapshot> after)
+    private static IEnumerable<string> RecordChanges(
+        Dictionary<BedId, RecordState> before,
+        Dictionary<BedId, RecordState> after)
     {
         foreach (var id in before.Keys.Union(after.Keys)
                      .OrderBy(k => k.IsPot ? 0 : 1)

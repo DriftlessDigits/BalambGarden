@@ -241,7 +241,7 @@ public class MainWindow : Window, IDisposable
             ImGui.TextColored(Palette.WaterSoonInk, $"{MapSensor.UnreadableCount} map entries here are unreadable");
     }
 
-    private bool ArmedButton(string key, string label, string sureLabel, bool small = false)
+    internal bool ArmedButton(string key, string label, string sureLabel, bool small = false)
     {
         var armed = armedButton == key;
         var text = $"{(armed ? sureLabel : label)}##armed:{key}";
@@ -270,14 +270,14 @@ public class MainWindow : Window, IDisposable
 
     // ------------------------------------------------------------------ non-modal pop-ups
 
-    private static void PositionBesideHost(Vector2 hostPos, Vector2 hostSize, float expectedWidth)
+    private static void PositionBesideHost(Vector2 hostPos, Vector2 hostSize, float expectedWidth, float expectedHeight)
     {
         var viewport = ImGui.GetMainViewport();
         var workMin = viewport.WorkPos;
         var workMax = viewport.WorkPos + viewport.WorkSize;
         const float gap = 8f;
         var rightX = hostPos.X + hostSize.X + gap;
-        var y = Math.Clamp(hostPos.Y, workMin.Y, Math.Max(workMin.Y, workMax.Y - 240f));
+        var y = Math.Clamp(hostPos.Y, workMin.Y, Math.Max(workMin.Y, workMax.Y - expectedHeight));
 
         if (rightX + expectedWidth <= workMax.X)
             ImGui.SetNextWindowPos(new Vector2(rightX, y), ImGuiCond.Appearing);
@@ -315,7 +315,7 @@ public class MainWindow : Window, IDisposable
 
         const string manualOption = "I'll pick at the game's menu";
 
-        PositionBesideHost(hostPos, hostSize, 340f);
+        PositionBesideHost(hostPos, hostSize, 340f, 520f);
         ImGui.SetNextWindowSizeConstraints(new Vector2(300f, 0f), new Vector2(460f, 520f));
 
         var title = state.IsPot
@@ -468,7 +468,7 @@ public class MainWindow : Window, IDisposable
         plugin.CycleChain.RefreshForPlanning();
         var patch = ObjectSensor.Patches().FirstOrDefault(p => p.Ordinal == target.Ordinal);
 
-        PositionBesideHost(hostPos, hostSize, 360f);
+        PositionBesideHost(hostPos, hostSize, 360f, 540f);
         ImGui.SetNextWindowSizeConstraints(new Vector2(320f, 0f), new Vector2(480f, 540f));
 
         var open = true;

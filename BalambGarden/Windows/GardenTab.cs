@@ -580,7 +580,8 @@ internal static class GardenTab
         {
             if (drewAction)
                 ImGui.Separator();
-            if (ImGui.SmallButton("Retire"))
+            var retireKey = $"retire:{record.Estate.BindingKey(record.IsPot ? 1 : 0)}:{record.MapKey}:{record.BedSlot}";
+            if (host.ArmedButton(retireKey, "Retire", "Retire - sure?", small: true))
             {
                 GardenVerbs.RetireContainer(record);
                 ImGui.CloseCurrentPopup();
@@ -942,7 +943,7 @@ internal static class GardenTab
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
         draw.AddRectFilled(min, max, U32(Fill(cell), alpha), 3f);
-        // Dashed: no clock on record, or empty on the live map but not confirmed (ruling 22).
+        // Dashed: no clock on record (neither sowing nor watering), or reads empty on the live map (simplify ruling 2).
         if (cell.MissingClock || cell.Look == ContainerLook.ReadsEmpty)
             DashedRect(draw, min, max, U32(Palette.Dashed, alpha));
         else

@@ -21,6 +21,11 @@ public sealed record SightingChange(int Ordinal, int Slot, Sync.SyncKind Kind, u
 /// each event after its save and appends it to the trail.</para></summary>
 public sealed class CensusEngine(LedgerStore ledger)
 {
+    /// <summary>Window after a pot watering within which guarded settle reads ignore a stale
+    /// wilt flag (above <c>PotChain</c>'s 6s post-water settle) while stage updates and clear
+    /// reads still record.</summary>
+    public static readonly TimeSpan PotWiltLag = TimeSpan.FromSeconds(10);
+
     public IReadOnlyList<ClaimedBed> LedgerBeds => ledger.Beds;
 
     public void Bind(EstateKey estate, int patchOrdinal, int mapKey, bool isPot = false)
@@ -88,7 +93,8 @@ public sealed class CensusEngine(LedgerStore ledger)
     public int OnMapSighting(
         EstateKey estate, int mapKey, IReadOnlyList<Sensing.BedReading> beds, DateTimeOffset at,
         bool isPot = false, bool mayRecord = false, ICollection<SightingChange>? changes = null,
-        ICollection<RebaseEvent>? rebases = null)
+        ICollection<RebaseEvent>? rebases = null, Func<int, bool>? awaitingSowSlot = null,
+        bool guardWiltLag = false)
     {
         if (mayRecord && isPot && BoundKey(estate, mapKey, isPot: true) is null)
             Bind(estate, mapKey, mapKey, isPot: true);
@@ -105,10 +111,11 @@ public sealed class CensusEngine(LedgerStore ledger)
             // Reconcile (2026-08-18 ruling: the game wins on content mismatch). An empty
             // read against a row with a planting means the plant left while nobody watched -
             // the row empties and stays. Rebase is destructive, so it needs the same vouch
-            // as creation; an empty slot with no row is still nothing to record.
+            // as creation; an empty slot with no row is still nothing to record. Never wipe
+            // a bed whose own sow is still settling onto the map.
             if (!reading.Occupied)
             {
-                if (mayRecord && bed is { HasPlanting: true })
+                if (mayRecord && bed is { HasPlanting: true } && awaitingSowSlot?.Invoke(reading.Slot) != true)
                 {
                     Push(rebases, bed.Rebase(RebaseReason.ReadsEmpty, cut: at));
                     count++;
@@ -157,7 +164,13 @@ public sealed class CensusEngine(LedgerStore ledger)
 
             bed.Sight(at, reading.SpeciesIndex, reading.Stage, ObservationSource.MapSighting);
             if (isPot)
-                bed.SightWilt(at, PotWiltRule.Claims(reading.Wilt, reading.Stage), reading.Stage);
+            {
+                var wilting = PotWiltRule.Claims(reading.Wilt, reading.Stage);
+                var inWaterLag = guardWiltLag && wilting
+                    && bed.LastTended is { } tended && at >= tended && at - tended < PotWiltLag;
+                if (!inWaterLag)
+                    bed.SightWilt(at, wilting, reading.Stage);
+            }
             count++;
         }
         return count;
