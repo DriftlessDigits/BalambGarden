@@ -937,10 +937,7 @@ internal static class GardenTab
 
         // By-the-clock states keep their solid fill colour and wear "~" inside; seen-dead wears "X".
         if (cell.ByClock)
-        {
-            var size = ImGui.CalcTextSize("~");
-            draw.AddText((min + max - size) * 0.5f, U32(Palette.Text, alpha), "~");
-        }
+            DrawTilde(draw, min, max, side, U32(Palette.Text, alpha));
         else if (cell.Look == ContainerLook.Dead)
         {
             var inset = new Vector2(side * 0.22f);
@@ -1028,6 +1025,26 @@ internal static class GardenTab
         Line(new Vector2(max.X, min.Y), max);
         Line(max, new Vector2(min.X, max.Y));
         Line(new Vector2(min.X, max.Y), min);
+    }
+
+    private static void DrawTilde(ImDrawListPtr draw, Vector2 min, Vector2 max, float side, uint colour)
+    {
+        var center = (min + max) * 0.5f;
+        var halfW = side * 0.28f;
+        var amp = side * 0.13f;
+        var thickness = MathF.Max(1.8f, side * 0.095f);
+        const int segments = 12;
+        const float sweep = MathF.PI * 1.15f;
+
+        draw.PathClear();
+        for (var i = 0; i <= segments; i++)
+        {
+            var t = (2f * i / segments) - 1f;
+            draw.PathLineTo(new Vector2(
+                center.X + t * halfW,
+                center.Y + MathF.Sin(t * sweep) * amp));
+        }
+        draw.PathStroke(colour, ImDrawFlags.None, thickness);
     }
 
     private static string CellTooltip(PatchPicture patch, ContainerCell cell, DateTimeOffset now)
