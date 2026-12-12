@@ -154,11 +154,6 @@ internal sealed unsafe class CycleChain : ChainBase
         var toHarvest = 0;
         foreach (var (slot, _) in plan.Seeds.OrderBy(kv => kv.Key))
         {
-            var recorded = Plugin.Garden.Census.LedgerBeds.FirstOrDefault(b =>
-                b.Estate == estate && b.PatchOrdinal == patch.Ordinal && b.BedSlot == slot && !b.IsPot);
-            if (recorded is null)
-                return $"bed {slot + 1} has no census record yet - stand by the patch a moment";
-
             var bedObject = patch.Beds.FirstOrDefault(b => b.Gimmick.BedIndex == slot);
             if (bedObject.Object is null || !bedObject.InReach)
                 return $"bed {slot + 1} isn't in reach";
@@ -199,6 +194,86 @@ internal sealed unsafe class CycleChain : ChainBase
                 return $"need {group.Count()}x {name}, have {have}";
         }
 
+        return null;
+    }
+
+    /// <summary>Pre-flight for sowing a single empty bed (the Plant pop-up on the Garden tab):
+    /// bed in reach, map read does not show it occupied (if bound), and chosen soil/seed in bag
+    /// (0 = player picks at the game's menu). Fail-closed: null means go.</summary>
+    internal static string? PlantPreflightError(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        if (EstateSensor.Current() is not { } estate)
+            return "not at an estate";
+        if (!patch.InReach)
+            return $"walk closer to patch {patch.Ordinal + 1} ({patch.Distance:F1}y away)";
+
+        var bedObject = patch.Beds.FirstOrDefault(b => b.Gimmick.BedIndex == slot);
+        if (bedObject.Object is null || !bedObject.InReach)
+            return $"bed {slot + 1} isn't in reach";
+
+        if (Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } mapKey
+            && CensusPump.LastOutdoor.TryGetValue(mapKey, out var readings)
+            && readings.FirstOrDefault(r => r.Slot == slot) is { Occupied: true })
+            return $"bed {slot + 1} already has a plant in it";
+
+        var inventory = InventoryManager.Instance();
+        if (inventory == null)
+            return "inventory unavailable";
+
+        if (soilItemId != 0 && inventory->GetInventoryItemCount(soilItemId) < 1)
+        {
+            var soilName = Plugin.Tables.SoilByItemId(soilItemId)?.Name ?? PlantFlow.ItemName(soilItemId);
+            return $"need 1x {(soilName.Length > 0 ? soilName : "soil")}, have 0";
+        }
+
+        if (seedItemId != 0 && inventory->GetInventoryItemCount(seedItemId) < 1)
+        {
+            var seedName = Plugin.Tables.CropBySeedId(seedItemId)?.SeedName ?? PlantFlow.ItemName(seedItemId);
+            return $"need 1x {(seedName.Length > 0 ? seedName : $"seed {seedItemId}")}, have 0";
+        }
+
+        return null;
+    }
+
+    /// <summary>Sow one empty bed (the Plant pop-up on the Garden tab). 0 for soil or seed means
+    /// the player picks at the game's menu; the chain verifies the sow prompt before answering Yes.</summary>
+    internal string? PlantOne(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        CensusPump.SightNow();
+
+        if (PlantPreflightError(patch, slot, soilItemId, seedItemId) is { } refusal)
+        {
+            LastOutcome = $"refused: {refusal}";
+            return refusal;
+        }
+
+        var estate = EstateSensor.Current()!;
+        var bedObject = patch.Beds.First(b => b.Gimmick.BedIndex == slot);
+        var label = $"bed {slot + 1}";
+        if (!BeginRun(1, $"planting {label}..."))
+            return LastOutcome;
+
+        TaskManager.DelayNext(ApplyJitter(Plugin.Configuration.TendPaceMS));
+        EnqueueGate(bedObject, slot, label);
+        TaskManager.Enqueue(() => Interact(bedObject.Object), $"interact-p {slot}");
+        TaskManager.Enqueue(AdvanceToMenu, $"advance-p {slot}");
+        TaskManager.Enqueue(() => SelectPlant(label, soilItemId, seedItemId), $"plant {slot}");
+        TaskManager.Enqueue(() => AwaitSow(label, soilItemId, seedItemId), HumanStepLimitMS, $"sow {slot}");
+
+        _settleUntil = DateTime.MinValue;
+        TaskManager.Enqueue(() =>
+            Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } key
+                ? AwaitMapSettle(key, [slot])
+                : true,
+            SettleStepLimitMS, "settle");
+
+        TaskManager.Enqueue(() =>
+        {
+            LastOutcome = $"done: {label} planted";
+            foreach (var line in Report)
+                Plugin.Log.Information($"[CycleChain] report: {line}");
+            return true;
+        }, "report");
         return null;
     }
 
@@ -556,8 +631,14 @@ internal sealed unsafe class CycleChain : ChainBase
         if (!_waitAnnounced && _fill is null && _filledBy.Length == 0 && PlantFlow.GardeningOpen())
         {
             _waitAnnounced = true;
-            var seedName = Plugin.Tables.CropBySeedId(seedId)?.SeedName ?? $"seed {seedId}";
-            var soilName = Plugin.Tables.SoilByItemId(soilId)?.Name ?? "soil";
+            var seedName = Plugin.Tables.CropBySeedId(seedId)?.SeedName
+                ?? (seedId != 0 ? PlantFlow.ItemName(seedId) : "your seed");
+            if (seedName.Length == 0)
+                seedName = $"seed {seedId}";
+            var soilName = Plugin.Tables.SoilByItemId(soilId)?.Name
+                ?? (soilId != 0 ? PlantFlow.ItemName(soilId) : "soil");
+            if (soilName.Length == 0)
+                soilName = "soil";
             Note($"{label}: fill {soilName} + {seedName}, then Confirm - waiting");
         }
 
@@ -575,9 +656,14 @@ internal sealed unsafe class CycleChain : ChainBase
     /// at this bed boundary rather than spending the wrong seed.</summary>
     private bool ConfirmSow(string label, string prompt, uint soilId, uint seedId)
     {
-        var expectedSoil = Plugin.Tables.SoilByItemId(soilId)?.Name;
-        var crop = Plugin.Tables.CropBySeedId(seedId);
-        var check = SowPrompt.Check(prompt, expectedSoil, crop?.SeedName);
+        var expectedSoil = soilId == 0 ? null : Plugin.Tables.SoilByItemId(soilId)?.Name ?? PlantFlow.ItemName(soilId);
+        if (expectedSoil is { Length: 0 })
+            expectedSoil = null;
+        var crop = seedId == 0 ? null : Plugin.Tables.CropBySeedId(seedId);
+        var expectedSeed = crop?.SeedName ?? (seedId == 0 ? null : PlantFlow.ItemName(seedId));
+        if (expectedSeed is { Length: 0 })
+            expectedSeed = null;
+        var check = SowPrompt.Check(prompt, expectedSoil, expectedSeed);
 
         if (!check.Ok)
         {

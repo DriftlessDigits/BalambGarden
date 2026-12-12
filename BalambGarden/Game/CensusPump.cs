@@ -158,10 +158,10 @@ internal static class CensusPump
         if (Plugin.Configuration.NudgeEnabled)
         {
             // The arrival look is held: the nudge believes the clocks, as the window does.
-            var rollups = Rollups.ForEstate(
-                estate, Plugin.Garden.Census.LedgerBeds, Plugin.Tables,
-                Plugin.Garden.Wilt, DateTimeOffset.UtcNow, Looks.Holds);
-            if (Rollups.ArrivalNudge(estate, rollups, Plugin.Configuration.NudgeLabel) is { } line)
+            if (GardenBoard.ArrivalNudge(
+                    estate, Plugin.Garden.Ledger.Estates, Plugin.Garden.Census.LedgerBeds,
+                    RosterSensor.Current(), Plugin.Tables, DateTimeOffset.UtcNow,
+                    Plugin.Configuration.NudgeLabel, StandingAt(estate), Looks.Holds) is { } line)
                 Svc.Chat.Print(line);
         }
     }

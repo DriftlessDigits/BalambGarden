@@ -365,7 +365,7 @@ public static class WindowFormat
     /// "3 pots with no watering or sowing recorded", "2 beds, 3 pots with no watering or sowing recorded".</summary>
     public static string MissingClockNote(ContainerCount count) => $"{Counts(count)} with no watering or sowing recorded";
 
-    private static string Counts(ContainerCount count)
+    internal static string Counts(ContainerCount count)
         => string.Join(", ", new[] { Plural(count.Beds, "bed"), Plural(count.Pots, "pot") }.OfType<string>());
 
     private static string? Plural(int n, string word) => n switch

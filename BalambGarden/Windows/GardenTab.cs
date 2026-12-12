@@ -13,15 +13,16 @@ using Dalamud.Interface.Utility.Raii;
 namespace BalambGarden.Windows;
 
 /// <summary>
-/// The Garden tab: one card per planted estate, most urgent first, each leading with its water
-/// deadline. Everything on it comes from <see cref="GardenBoard"/>; this file only draws - the
-/// order, the deadlines, the missing clocks, the groups, the card's thirst, every container's look and
-/// what each container's menu offers are the board's. The card of the estate the player stands at
-/// (the here card, ruling 18) carries the verbs: Tend All and Replant ripe on it, and a click on
-/// a patch or a container in its picture opens a small menu (ruling 19: not modal, closed by a
-/// press or a click elsewhere) whose presses go through <see cref="Chains.GardenVerbs"/>; every
-/// other card carries Teleport, fired only by its click. Every colour value comes from
-/// <see cref="Palette"/>; plain ImGui text keeps the theme's colour.
+/// The Garden tab: one card per planted estate (plus the here card even when empty), most
+/// urgent first, each leading with its water deadline. Everything on it comes from
+/// <see cref="GardenBoard"/>; this file only draws - the order, the deadlines, the missing clocks,
+/// the groups, the card's thirst, every container's look and what each container's menu offers are
+/// the board's. The card of the estate the player stands at (the here card, ruling 18) carries the
+/// verbs: Tend All / Water All and Replant ripe on it, clicks on empty containers open the
+/// non-modal Plant pop-up, clicks on a patch open its menu (incl. the non-modal Cycle pop-up), and
+/// clicks on growing/ripe containers open their menu (<see cref="Chains.GardenVerbs"/>); every
+/// other card carries Teleport, fired only by its click, and every card carries Rename. Every
+/// colour value comes from <see cref="Palette"/>; plain ImGui text keeps the theme's colour.
 /// </summary>
 internal static class GardenTab
 {
@@ -43,15 +44,12 @@ internal static class GardenTab
     private static string notice = "";
     private static DateTime noticeUntil;
 
-    public static void Draw(Plugin plugin, EstateKey? here, DateTimeOffset now)
+    public static void Draw(Plugin plugin, EstateKey? here, IReadOnlyList<VisitCard> cards, DateTimeOffset now,
+        MainWindow host)
     {
         using var tab = ImRaii.TabItem("Garden###garden");
         if (!tab.Success)
             return;
-
-        var cards = GardenBoard.Cards(
-            Plugin.Garden.Ledger.Estates, Plugin.Garden.Census.LedgerBeds, RosterSensor.Current(),
-            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Looks.Holds);
 
         ImGui.Spacing();
         if (cards.Count == 0)
@@ -62,7 +60,7 @@ internal static class GardenTab
 
         foreach (var card in cards)
         {
-            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(card.Estate) : null, now);
+            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(card.Estate) : null, now, host);
             ImGui.Spacing();
         }
 
@@ -306,7 +304,7 @@ internal static class GardenTab
 
     // ------------------------------------------------------------------ the card
 
-    private static void DrawCard(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now)
+    private static void DrawCard(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         using var id = ImRaii.PushId(card.Estate.Key.BindingKey(0));
         var draw = ImGui.GetWindowDrawList();
@@ -317,21 +315,14 @@ internal static class GardenTab
         ImGui.Indent(CardPad);
         using (ImRaii.Group())
         {
-            ImGui.Text(card.Estate.DisplayName);
-            if (here is not null)
-            {
-                ImGui.SameLine();
-                ImGui.TextDisabled("· you are here");
-            }
-            else
-                DrawTeleport(plugin, card.Estate);
+            DrawCardHeader(plugin, card.Estate, here is not null, host);
             DrawHeadline(card, now);
             DrawNotes(card, now);
             DrawRipe(card, now);
             if (here is not null)
                 DrawHereButtons(plugin, card, here);
             ImGui.Dummy(new Vector2(0, 2));
-            DrawPictures(plugin, card, here, now);
+            DrawPictures(plugin, card, here, now, host);
         }
         ImGui.Unindent(CardPad);
         ImGui.Dummy(new Vector2(0, CardPad / 2));
@@ -340,6 +331,29 @@ internal static class GardenTab
         draw.AddRect(top, new Vector2(top.X + width, bottom),
             ImGui.ColorConvertFloat4ToU32(here is null ? Palette.Frame : Palette.HereFrame), 4f, ImDrawFlags.None,
             here is null ? 1f : 2f);
+    }
+
+    private static void DrawCardHeader(Plugin plugin, EstateRecord estate, bool isHere, MainWindow host)
+    {
+        if (host.DrawRenameInput(estate))
+            return;
+
+        ImGui.TextUnformatted(estate.DisplayName);
+        if (isHere)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("· you are here");
+        }
+        else
+        {
+            DrawTeleport(plugin, estate);
+        }
+
+        ImGui.SameLine(0f, 10f);
+        if (ImGui.SmallButton("Rename"))
+            host.BeginRename(estate);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Rename this estate");
     }
 
     // ------------------------------------------------------------------ the here card's verbs
@@ -368,10 +382,10 @@ internal static class GardenTab
                     : why);
     }
 
-    /// <summary>The here card's two buttons: outside, Tend All over the patches in reach and a
+    /// <summary>The here card's buttons: outside, Tend All over the patches in reach and a
     /// Replant ripe per patch in reach holding something ripe (the cycle runs one patch at a time);
-    /// inside, the pots' Water All and Replant ripe. Each claims what the press will act on, as the
-    /// estate tabs' buttons do, and greys while a run goes.</summary>
+    /// inside, the pots' Water All and Replant ripe. Each claims what the press will act on and
+    /// greys while a run goes.</summary>
     private static void DrawHereButtons(Plugin plugin, VisitCard card, HereObjects here)
     {
         using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
@@ -477,9 +491,9 @@ internal static class GardenTab
     private static List<ClaimedBed> RecordsAt(HereObjects here)
         => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == here.Estate.Key).ToList();
 
-    /// <summary>A patch's menu: Water Patch over its sweep and, with something ripe in it, its
-    /// Replant ripe; out of reach, how far away it is.</summary>
-    private static void DrawPatchMenu(Plugin plugin, VisitCard card, HereObjects here, int ordinal)
+    /// <summary>A patch's menu: Water Patch over its sweep, Replant ripe when ripe, and Cycle...
+    /// to open the non-modal patch planner; out of reach, how far away it is.</summary>
+    private static void DrawPatchMenu(Plugin plugin, VisitCard card, HereObjects here, int ordinal, MainWindow host)
     {
         ImGui.TextDisabled($"Patch {ordinal + 1}");
         var patch = here.Patches.FirstOrDefault(p => p.Ordinal == ordinal);
@@ -492,7 +506,8 @@ internal static class GardenTab
         using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
         {
             var sweep = GardenVerbs.SweepBeds(here.Estate.Key, patch);
-            if (sweep.Count == 0)
+            var hasSweep = sweep.Count > 0;
+            if (!hasSweep)
                 ImGui.TextDisabled("ripe or empty - nothing to water");
             else if (ImGui.SmallButton("Water Patch"))
             {
@@ -500,9 +515,11 @@ internal static class GardenTab
                 ImGui.CloseCurrentPopup();
             }
 
-            if (GardenVerbs.AnyRipeOnCard(card, ordinal))
+            var hasRipe = GardenVerbs.AnyRipeOnCard(card, ordinal);
+            if (hasRipe)
             {
-                ImGui.SameLine();
+                if (hasSweep)
+                    ImGui.SameLine();
                 if (ImGui.SmallButton("Replant ripe"))
                 {
                     if (plugin.Verbs.ReplantPatch(here.Estate.Key, patch) is { } refusal)
@@ -511,27 +528,41 @@ internal static class GardenTab
                 }
                 Tip(plugin, here, ReplantPatchTip);
             }
+
+            if (hasSweep || hasRipe)
+                ImGui.SameLine();
+            if (ImGui.SmallButton("Cycle..."))
+            {
+                host.OpenCyclePatch(here.Estate.Key, ordinal);
+                ImGui.CloseCurrentPopup();
+            }
+            Tip(plugin, here, "Harvest and replant beds in this patch with the soil and seeds you pick.");
         }
     }
 
     /// <summary>A bed's or pot's menu: the presses its state allows (<see cref="GardenBoard.VerbsFor"/>),
     /// on the object in front of the player; out of reach, how far away it is.</summary>
-    private static void DrawCellMenu(Plugin plugin, PatchPicture picture, ContainerCell cell, HereObjects here)
+    private static void DrawCellMenu(Plugin plugin, PatchPicture picture, ContainerCell cell, HereObjects here,
+        MainWindow host)
     {
         ImGui.TextDisabled(MenuTitle(picture, cell));
         var verbs = GardenBoard.VerbsFor(cell);
         if (verbs.Count == 0)
         {
             if (cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty)
-                ImGui.TextDisabled(picture.IsPots
-                    ? $"sow it with Plant... on the {here.Estate.DisplayName} tab"
-                    : $"sow it with Cycle... on the {here.Estate.DisplayName} tab");
+            {
+                if (ImGui.SmallButton("Plant..."))
+                {
+                    OpenPlantForCell(here, picture, cell, host);
+                    ImGui.CloseCurrentPopup();
+                }
+            }
             return;
         }
 
         using var disabled = ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered);
         if (picture.IsPots)
-            DrawPotMenu(plugin, cell, verbs, here);
+            DrawPotMenu(plugin, cell, verbs, here, host);
         else
             DrawBedMenu(plugin, picture.Ordinal!.Value, cell, verbs, here);
     }
@@ -580,7 +611,8 @@ internal static class GardenTab
         return null;
     }
 
-    private static void DrawPotMenu(Plugin plugin, ContainerCell cell, IReadOnlyList<CellVerb> verbs, HereObjects here)
+    private static void DrawPotMenu(Plugin plugin, ContainerCell cell, IReadOnlyList<CellVerb> verbs, HereObjects here,
+        MainWindow host)
     {
         var found = here.Pots.FindIndex(p => p.MapKey == cell.Position);
         if (found < 0 || !here.Pots[found].InReach)
@@ -596,6 +628,31 @@ internal static class GardenTab
             CellVerb.Harvest => Started(() => plugin.Verbs.HarvestPot(pot)),
             _ => cell.Bed is { } record ? plugin.Verbs.ReplantPot(record, pot) : null,
         });
+
+        if (verbs.Contains(CellVerb.Replant))
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Cycle..."))
+            {
+                host.OpenPlantForPot(here.Estate.Key, pot, cycle: true);
+                ImGui.CloseCurrentPopup();
+            }
+        }
+    }
+
+    private static void OpenPlantForCell(HereObjects here, PatchPicture picture, ContainerCell cell, MainWindow host)
+    {
+        if (!picture.IsPots)
+        {
+            host.OpenPlantForBed(here.Estate.Key, picture.Ordinal!.Value, cell.Position);
+            return;
+        }
+
+        var found = here.Pots.FindIndex(p => p.MapKey == cell.Position);
+        if (found >= 0)
+            host.OpenPlantForPot(here.Estate.Key, here.Pots[found]);
+        else
+            host.OpenPlantForPotKey(here.Estate.Key, cell.Position);
     }
 
     /// <summary>A menu's first line: the container and what it holds ("Bed 1 · Krakka Root, ripe").</summary>
@@ -694,34 +751,47 @@ internal static class GardenTab
     // ------------------------------------------------------------------ the garden picture
 
     /// <summary>Each patch as the game lays its beds out (<see cref="GardenBoard.RingPosition"/>),
-    /// side by side, then the pots in map-key order. A dashed outline marks a bed or pot with no
-    /// clock on record, or one that reads empty now. On the here card the picture is larger, each
-    /// patch says whether it is in reach (one out of reach is dimmed), and a click on a patch (its
-    /// label or the middle of its ring) or on a container opens its menu.</summary>
-    private static void DrawPictures(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now)
+    /// side by side, then the pots in map-key order (including any unrecorded pots in reach on the
+    /// here card). On the here card the picture is larger, each patch says whether it is in reach
+    /// (one out of reach is dimmed), a click on a patch opens its menu (with Cycle...), a click on
+    /// an empty container opens the non-modal Plant pop-up, and a click on a planted container opens
+    /// its menu.</summary>
+    private static void DrawPictures(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         var side = ImGui.GetTextLineHeight() * 1.2f * (here is null ? 1f : HereScale);
         var first = true;
-        foreach (var patch in card.Patches.Where(p => !p.IsPots))
+
+        var outdoorPictures = card.Patches.Where(p => !p.IsPots).ToList();
+        if (here is not null)
+        {
+            foreach (var extra in here.Patches.Where(p => outdoorPictures.All(pic => pic.Ordinal != p.Ordinal)))
+                outdoorPictures.Add(new PatchPicture(extra.Ordinal,
+                    Enumerable.Range(0, GardenBoard.PatchSlots).Select(ContainerCell.Unclaimed).ToList()));
+            outdoorPictures = outdoorPictures.OrderBy(p => p.Ordinal).ToList();
+        }
+
+        foreach (var patch in outdoorPictures)
         {
             if (!first)
                 ImGui.SameLine(0f, PictureGap);
             first = false;
 
-            var sensed = here?.Patches.FirstOrDefault(p => p.Ordinal == patch.Ordinal);
+            var ordinal = patch.Ordinal!.Value;
+            var sensed = here?.Patches.FirstOrDefault(p => p.Ordinal == ordinal);
             var alpha = here is not null && sensed is not { InReach: true } ? Palette.OutOfReachAlpha : 1f;
             using (ImRaii.Group())
             {
-                var menu = $"patch{patch.Ordinal}";
+                var menu = $"patch{ordinal}";
+                var cycleOpen = here is not null && host.IsCycleOpenForPatch(here.Estate.Key, ordinal);
                 if (here is null)
-                    ImGui.TextDisabled($"patch {patch.Ordinal + 1}");
+                    ImGui.TextDisabled($"patch {ordinal + 1}");
                 else
                 {
-                    var label = sensed is null ? $"patch {patch.Ordinal + 1}"
-                        : sensed.InReach ? $"patch {patch.Ordinal + 1} · in reach"
-                        : $"patch {patch.Ordinal + 1} · {sensed.Distance:F1}y";
+                    var label = sensed is null ? $"patch {ordinal + 1}"
+                        : sensed.InReach ? $"patch {ordinal + 1} · in reach"
+                        : $"patch {ordinal + 1} · {sensed.Distance:F1}y";
                     using (ImRaii.PushColor(ImGuiCol.Text, Palette.TextDim))
-                        if (ImGui.Selectable(label, ImGui.IsPopupOpen(menu), ImGuiSelectableFlags.None,
+                        if (ImGui.Selectable(label, ImGui.IsPopupOpen(menu) || cycleOpen, ImGuiSelectableFlags.None,
                                 new Vector2(3 * (side + CellGap) - CellGap, 0)))
                             ImGui.OpenPopup(menu);
                 }
@@ -731,18 +801,22 @@ internal static class GardenTab
                 {
                     var (column, row) = GardenBoard.RingPosition(cell.Position);
                     ImGui.SetCursorScreenPos(origin + new Vector2(column, row) * (side + CellGap));
-                    DrawContainer(plugin, patch, cell, side, alpha, here, now);
+                    DrawContainer(plugin, patch, cell, side, alpha, here, now, host);
                 }
 
                 if (here is not null)
                 {
                     // The empty middle of the ring is the patch itself.
-                    ImGui.SetCursorScreenPos(origin + new Vector2(side + CellGap));
-                    if (ImGui.InvisibleButton($"middle{patch.Ordinal}", new Vector2(side, side)))
+                    var midPos = origin + new Vector2(side + CellGap);
+                    ImGui.SetCursorScreenPos(midPos);
+                    if (ImGui.InvisibleButton($"middle{ordinal}", new Vector2(side, side)))
                         ImGui.OpenPopup(menu);
+                    if (ImGui.IsPopupOpen(menu) || cycleOpen)
+                        ImGui.GetWindowDrawList().AddRect(midPos - new Vector2(2f), midPos + new Vector2(side + 2f),
+                            U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
                     using var popup = ImRaii.Popup(menu);
                     if (popup.Success)
-                        DrawPatchMenu(plugin, card, here, patch.Ordinal!.Value);
+                        DrawPatchMenu(plugin, card, here, ordinal, host);
                 }
 
                 ImGui.SetCursorScreenPos(origin + new Vector2(0, 3 * (side + CellGap)));
@@ -750,8 +824,15 @@ internal static class GardenTab
             }
         }
 
-        if (card.Patches.FirstOrDefault(p => p.IsPots) is not { } pots)
+        var pots = card.Patches.FirstOrDefault(p => p.IsPots);
+        var recordedKeys = pots?.Cells.Select(c => c.Position).ToHashSet() ?? [];
+        var unrecordedPots = here?.Pots
+            .Where(p => p.MapKey is not { } key || !recordedKeys.Contains(key))
+            .ToList() ?? [];
+
+        if ((pots is null || pots.Cells.Count == 0) && unrecordedPots.Count == 0)
             return;
+
         if (!first)
             ImGui.SameLine(0f, PictureGap);
         // Standing outside, the pots are in the house: dimmed like a patch out of reach.
@@ -759,19 +840,60 @@ internal static class GardenTab
         using (ImRaii.Group())
         {
             ImGui.TextDisabled("pots");
-            for (var i = 0; i < pots.Cells.Count; i++)
+            var drew = false;
+            if (pots is not null)
             {
-                if (i > 0)
+                for (var i = 0; i < pots.Cells.Count; i++)
+                {
+                    if (drew)
+                        ImGui.SameLine(0f, CellGap);
+                    drew = true;
+                    DrawContainer(plugin, pots, pots.Cells[i], side, potsAlpha, here, now, host);
+                }
+            }
+
+            foreach (var pot in unrecordedPots)
+            {
+                if (drew)
                     ImGui.SameLine(0f, CellGap);
-                DrawContainer(plugin, pots, pots.Cells[i], side, potsAlpha, here, now);
+                drew = true;
+                DrawUnrecordedPot(pot, side, here!, host);
             }
         }
+    }
+
+    private static void DrawUnrecordedPot(PotObject pot, float side, HereObjects here, MainWindow host)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var panelKey = MainWindow.PanelKey(pot);
+        var alpha = pot.InReach ? 1f : Palette.OutOfReachAlpha;
+        var clicked = ImGui.InvisibleButton($"upot-{panelKey}", new Vector2(side, side));
+        var hovered = ImGui.IsItemHovered();
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+
+        draw.AddRectFilled(min, max, U32(Palette.Empty, alpha), 3f);
+        draw.AddRect(min, max, U32(Palette.Outline, alpha), 3f);
+
+        if (hovered)
+        {
+            var tip = pot.MapKey is { } mk ? $"Pot {mk} · Empty" : $"{pot.Name} · Not keyed yet";
+            if (!pot.InReach)
+                tip += $"\n{pot.Distance:F1}y away - walk closer";
+            ImGui.SetTooltip(tip);
+        }
+
+        if (host.IsPlantOpenForPot(here.Estate.Key, panelKey))
+            draw.AddRect(min - new Vector2(2f), max + new Vector2(2f), U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
+
+        if (clicked)
+            host.OpenPlantForPot(here.Estate.Key, pot);
     }
 
     private static uint U32(Vector4 colour, float alpha) => ImGui.ColorConvertFloat4ToU32(colour with { W = colour.W * alpha });
 
     private static void DrawContainer(Plugin plugin, PatchPicture patch, ContainerCell cell, float side, float alpha,
-        HereObjects? here, DateTimeOffset now)
+        HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         var draw = ImGui.GetWindowDrawList();
         var id = $"c{patch.Ordinal?.ToString() ?? "p"}-{cell.Position}";
@@ -805,17 +927,49 @@ internal static class GardenTab
         if (hovered)
             ImGui.SetTooltip(CellTooltip(patch, cell, now));
 
-        // The here card: a click opens the container's menu; it closes on a press or a click elsewhere.
-        if (here is null || cell.Look == ContainerLook.Unclaimed)
+        if (here is null)
             return;
+
+        var isEmpty = cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty
+            || (!patch.IsPots && cell.Look == ContainerLook.Unclaimed);
         var menu = $"menu-{id}";
+        var plantOpen = isEmpty
+            ? patch.IsPots
+                ? host.IsPlantOpenForPot(here.Estate.Key, cell.Position)
+                : host.IsPlantOpenForBed(here.Estate.Key, patch.Ordinal!.Value, cell.Position)
+            : patch.IsPots && host.IsPlantOpenForPot(here.Estate.Key, cell.Position);
+
         if (clicked)
-            ImGui.OpenPopup(menu);
-        if (ImGui.IsPopupOpen(menu))
+        {
+            if (isEmpty)
+                OpenPlantForCell(here, patch, cell, host);
+            else
+                ImGui.OpenPopup(menu);
+        }
+
+        if (ImGui.IsPopupOpen(menu) || plantOpen)
             draw.AddRect(min - new Vector2(2f), max + new Vector2(2f), U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
+
+        if (isEmpty)
+        {
+            if (cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty
+                && ImGui.BeginPopupContextItem(menu))
+            {
+                try
+                {
+                    DrawCellMenu(plugin, patch, cell, here, host);
+                }
+                finally
+                {
+                    ImGui.EndPopup();
+                }
+            }
+            return;
+        }
+
         using var popup = ImRaii.Popup(menu);
         if (popup.Success)
-            DrawCellMenu(plugin, patch, cell, here);
+            DrawCellMenu(plugin, patch, cell, here, host);
     }
 
     /// <summary>State colours (the colour map): green ramp by stage while growing, amber water soon,
