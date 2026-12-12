@@ -692,11 +692,7 @@ public class WindowFormatTests
     }
 
     // ------------------------------------------------------------------ by the clock (rethink slice 27)
-    // The words that tell a state the clock alone holds from the same state seen (spec ruling 24), as
-    // drawn on the plan picture (option B, the builder's pick while the player's ruling waits). They
-    // live in this class because they read the clock style: every test that reads or sets
-    // WindowFormat.TwelveHourClock shares this one class, so xunit never runs two at once (a class
-    // of their own ran beside TwelveHourClockFormatsWithAmPm and flipped mid-string, 4 runs in 20).
+    // The words that tell a state the clock alone holds from the same state seen (spec ruling 24).
 
     private static DateTimeOffset ClockCst(string local) => DateTimeOffset.Parse(local + "-06:00");
 
