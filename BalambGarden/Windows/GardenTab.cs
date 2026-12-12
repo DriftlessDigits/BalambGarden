@@ -1030,11 +1030,11 @@ internal static class GardenTab
     private static void DrawTilde(ImDrawListPtr draw, Vector2 min, Vector2 max, float side, uint colour)
     {
         var center = (min + max) * 0.5f;
-        var halfW = side * 0.28f;
-        var amp = side * 0.13f;
-        var thickness = MathF.Max(1.8f, side * 0.095f);
+        var halfW = side * 0.21f;
+        var amp = side * 0.085f;
+        var thickness = Math.Clamp(side * 0.06f, 1.25f, 1.75f);
         const int segments = 12;
-        const float sweep = MathF.PI * 1.15f;
+        const float sweep = MathF.PI * 1.05f;
 
         draw.PathClear();
         for (var i = 0; i <= segments; i++)
