@@ -233,8 +233,8 @@ internal static class GardenTab
 
             var crops = string.Join(" + ", mark.Crops.Select(c => Plugin.Tables.SpeciesName(c)));
             var who = mark.Row == LaneRow.Pots ? $"pots ({crops})" : crops;
-            var label = mark.Group is { } shown
-                ? who + WindowFormat.UncertainMark(shown.Window.Provenance)
+            var label = mark.Group is not null
+                ? who
                 : WindowFormat.LaneRipeLabel(who, mark.Kind == LaneMarkKind.RipeByClock);
             var labelWidth = ImGui.CalcTextSize(label).X;
 
@@ -770,7 +770,7 @@ internal static class GardenTab
         var bedSpecies = card.Ripe.Where(g => !g.IsPots).SelectMany(g => g.Crops).Select(c => c.Species).ToHashSet();
         var first = card.Ripe[0];
         var who = GroupWho(first, bedSpecies);
-        var line = $"{who} {WindowText.SpokenWindow(first.Window, now, approxMark: true)}{WindowFormat.UncertainMark(first.Window.Provenance)}";
+        var line = $"{who} {WindowText.SpokenWindow(first.Window, now, approxMark: true)}";
 
         using (ImRaii.Group())
         {

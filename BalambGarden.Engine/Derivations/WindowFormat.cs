@@ -21,15 +21,6 @@ public static class WindowFormat
         _ => "[?]",
     };
 
-    /// <summary>Provenance suffix on card ripe lines and timeline labels: empty when anchored
-    /// (simplification ruling 4: hide [A]), " [~]" or " [?]" when uncertain.</summary>
-    public static string UncertainMark(Provenance provenance) => provenance switch
-    {
-        Provenance.Anchored => "",
-        Provenance.Bracketed => " [~]",
-        _ => " [?]",
-    };
-
     /// <summary>The hover line that says what the marker is claiming, in plain terms.</summary>
     public static string MarkMeaning(Provenance provenance) => provenance switch
     {

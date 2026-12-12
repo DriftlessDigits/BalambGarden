@@ -643,14 +643,6 @@ public class WindowFormatTests
     }
 
     [Fact]
-    public void UncertainMarkHidesAnchoredAndShowsOnlyUncertainProvenance()
-    {
-        Assert.Equal("", WindowFormat.UncertainMark(Provenance.Anchored));
-        Assert.Equal(" [~]", WindowFormat.UncertainMark(Provenance.Bracketed));
-        Assert.Equal(" [?]", WindowFormat.UncertainMark(Provenance.Estimated));
-    }
-
-    [Fact]
     public void WorkedHoverExamplesMatchTheCompactCap()
     {
         var tables = DomainTables.Load();

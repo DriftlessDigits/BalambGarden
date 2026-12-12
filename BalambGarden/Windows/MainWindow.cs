@@ -228,14 +228,6 @@ public class MainWindow : Window, IDisposable
 
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(WindowText.WindowTooltip(window));
-
-        if (WindowFormat.UncertainMark(window.Provenance) is { Length: > 0 } mark)
-        {
-            ImGui.SameLine();
-            ImGui.TextDisabled(mark.TrimStart());
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(WindowText.WindowTooltip(window));
-        }
     }
 
     private void DrawLocatorNotes(List<EstateRecord> estates, EstateKey? here)

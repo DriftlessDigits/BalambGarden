@@ -124,7 +124,8 @@ public class GardenVerdictTests
         Assert.Equal(Provenance.Anchored, verdict.Window.Provenance);
         Assert.StartsWith("Nothing to do but wait - next window ~", verdict.Text);
         Assert.DoesNotContain("[A]", verdict.Text);
-        Assert.Equal("", WindowFormat.UncertainMark(verdict.Window.Provenance));
+        Assert.DoesNotContain("[?]", verdict.Text);
+        Assert.DoesNotContain("[~]", verdict.Text);
     }
 
     [Fact]
