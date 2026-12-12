@@ -1,4 +1,5 @@
 using System.Globalization;
+using BalambGarden.Engine.Domain;
 using BalambGarden.Engine.Ledger;
 
 namespace BalambGarden.Engine.Derivations;
@@ -560,6 +561,19 @@ public static class WindowFormat
         if (row.SeedItem is not { } seed)
             return (NotHeard, true);
         return (qty == 1 ? seedName(seed) : $"{seedName(seed)} x{qty}", false);
+    }
+
+    /// <summary>The soil a sowing recorded, for a planted row's 1-line hover: the topsoil table's
+    /// name when known, else the game's item name (Potting Soil is in no table), else its id;
+    /// null on harvests or when soil was not heard.</summary>
+    public static string? HistorySoil(HistoryEntry row, Func<uint, Soil?> topsoil, Func<uint, string?>? itemName = null)
+    {
+        if (row.Kind != HistoryKind.Plant || row.Soil is not { } soil || soil == 0)
+            return null;
+        var name = topsoil(soil)?.Name;
+        if (string.IsNullOrWhiteSpace(name))
+            name = itemName?.Invoke(soil);
+        return $"soil: {(string.IsNullOrWhiteSpace(name) ? $"item {soil}" : name.Trim())}";
     }
 
     /// <summary>The estate filter's first line, which clears it.</summary>
