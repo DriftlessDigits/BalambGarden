@@ -140,12 +140,14 @@ public class AwayStatesTests
         Assert.Equal(LaneMarkKind.RipeByClock, mark.Kind);
     }
 
+    private static GardenVerdict VerdictOf(IReadOnlyList<EstateRecord> estates, IReadOnlyList<ClaimedBed> beds, DateTimeOffset now)
+        => GardenBoard.Verdict(estates, beds, new AccessRoster(estates.Select(e => new RosterEstate(e.Key, "test")).ToList()), T, now);
+
     [Fact] // the line above the tabs counts it ripe, by the clock, and not thirsty
     public void TheLineAboveTheTabsCountsTheClocksRipeAndNoThirst()
     {
         var bed = Seed.Tend(KrakkaSownMonday(), Cst("2026-11-11T18:00:00"));
-        var verdict = Verdicts.ForGarden([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [bed], T,
-            new ClockWiltSource(), Cst("2026-11-12T20:00:00"));
+        var verdict = VerdictOf([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [bed], Cst("2026-11-12T20:00:00"));
         Assert.Equal("1 bed ripe at FC Estate (1 by the clock)", verdict.Text);
     }
 
@@ -161,17 +163,17 @@ public class AwayStatesTests
             Seed.Tend(Seed.Plant(new ClaimedBed { Estate = other, MapKey = 5, PatchOrdinal = 0, BedSlot = 0 },
                 Cst("2026-11-09T18:00:00"), Krakka, stage: 0), Cst("2026-11-11T18:00:00")),
         };
-        var verdict = Verdicts.ForGarden(
+        var verdict = VerdictOf(
             [new EstateRecord { Key = Yard, Nickname = "FC Estate" }, new EstateRecord { Key = other, Nickname = "Home" }],
-            beds, T, new ClockWiltSource(), now);
+            beds, now);
         Assert.Equal("2 beds ripe at FC Estate (1 by the clock) · 1 more ripe elsewhere (1 by the clock)", verdict.Text);
     }
 
     [Fact] // the clock's dead asks for no water in the line above the tabs either
     public void DeadByTheClockIsNotThirsty()
     {
-        var verdict = Verdicts.ForGarden([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [KrakkaSownMonday()], T,
-            new ClockWiltSource(), Cst("2026-11-11T19:00:00"));
+        var verdict = VerdictOf([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [KrakkaSownMonday()],
+            Cst("2026-11-11T19:00:00"));
         Assert.DoesNotContain("thirsty", verdict.Text);
     }
 

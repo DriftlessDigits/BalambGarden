@@ -18,9 +18,9 @@ namespace BalambGarden.Chains;
 /// <para>The rules for what a button offers live here too. The sweep lists
 /// (<see cref="SweepBeds"/>, <see cref="WaterablePots"/>): a button reads one to say what it
 /// will claim, and the press acts on exactly that list, so the label and the run can never
-/// disagree. The Replant ripe gates (<see cref="AnyRipeInPatch"/>,
-/// <see cref="AnyRipePotInReach"/>): whether the button exists at all, from the ledger's last
-/// reading; the press re-reads the map before it plans.</para>
+/// disagree. The Replant ripe gates (<see cref="AnyRipeOnCard"/>,
+/// <see cref="AnyRipePotOnCardInReach"/>): whether the button exists at all, from the board's
+/// belief; the press re-reads the map before it plans.</para>
 /// </summary>
 internal sealed class GardenVerbs(Plugin plugin)
 {
@@ -63,14 +63,6 @@ internal sealed class GardenVerbs(Plugin plugin)
         plugin.Launched(plugin.TendChain);
     }
 
-    /// <summary>Whether Replant ripe exists for this patch: the ledger last saw a bed in it
-    /// ripe. The press itself re-reads the map first (<see cref="ReplantPatch"/>), so this only
-    /// decides whether the button is offered.</summary>
-    internal static bool AnyRipeInPatch(EstateKey estate, int patchOrdinal)
-        => Plugin.Garden.Census.LedgerBeds.Any(b =>
-            b.Estate == estate && !b.IsPot && b.PatchOrdinal == patchOrdinal
-            && b.Latest?.Stage == 4);
-
     /// <summary>The patch twin of the pot sweep, one press: same-as-harvested plan off
     /// the ledger, ripe-or-empty beds only (a bed mid-growth is left out, exactly as the
     /// pot sweep leaves unripe pots alone - never a refusal), topsoil from the bags under
@@ -91,6 +83,15 @@ internal sealed class GardenVerbs(Plugin plugin)
     internal string? HarvestBed(PatchGroup patch, int slot)
     {
         if (plugin.CycleChain.HarvestOne(patch, slot) is { } refusal)
+            return refusal;
+        plugin.Launched(plugin.CycleChain);
+        return null;
+    }
+
+    /// <summary>Sow one empty bed from the Plant pop-up. Returns the refusal, or null when the run started.</summary>
+    internal string? PlantBed(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        if (plugin.CycleChain.PlantOne(patch, slot, soilItemId, seedItemId) is { } refusal)
             return refusal;
         plugin.Launched(plugin.CycleChain);
         return null;
@@ -205,14 +206,6 @@ internal sealed class GardenVerbs(Plugin plugin)
         plugin.PotChain.Cycle(pot, soilItemId, seedItemId);
         plugin.Launched(plugin.PotChain);
     }
-
-    /// <summary>Whether Replant ripe exists for the pots: some recorded pot the ledger last saw
-    /// ripe is in reach. The press itself re-reads the map first (<see cref="ReplantPots"/>), so
-    /// this only decides whether the button is offered.</summary>
-    internal static bool AnyRipePotInReach(List<ClaimedBed> records, List<PotObject> pots)
-        => records.Any(r =>
-            r.IsPot && r.Latest?.Stage == 4
-            && pots.FindIndex(p => p.MapKey == r.MapKey && p.InReach) >= 0);
 
     /// <summary>Replant ripe, the pots: harvest + replant every ripe pot with what it already
     /// grows, one press. Returns the refusal (or the first skip when nothing could be planned),
