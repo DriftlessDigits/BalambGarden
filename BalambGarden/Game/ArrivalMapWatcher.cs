@@ -337,7 +337,7 @@ internal sealed class ArrivalMapWatcher : IDisposable
             pendingArrival = (target, DateTimeOffset.UtcNow);
         SightNow();
         if ((inside ? LastIndoor.Count : LastOutdoor.Count) == 0
-            && garden.Ledger.Beds.Any(b => b.Estate == estate && b.IsPot == inside))
+            && garden.Ledger.Beds.Any(b => b.Estate == estate && b.IsPot == inside && !b.IsRetired))
         {
             nextTickUtc = DateTime.UtcNow.AddSeconds(1);
             firstAnswerDelay = default;
