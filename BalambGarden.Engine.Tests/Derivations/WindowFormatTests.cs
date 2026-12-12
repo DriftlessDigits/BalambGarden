@@ -431,9 +431,9 @@ public class WindowFormatTests
     private static readonly EstateKey FcEstate = new(340, 11, 56);
 
     private static HistoryEntry HistoryRow(HistoryKind kind, string by = "jw9cdj", bool pot = false,
-        int patch = 2, int slot = 6, int? qty = null, int? seedQty = null, uint? seedItem = null)
+        int patch = 2, int slot = 6, int? qty = null, int? seedQty = null, uint? seedItem = null, uint? soil = null)
         => new("jw9cdj:c33aty:1", DateTimeOffset.Parse("2026-11-08T00:18:00Z"), kind, 49, FcEstate, pot,
-            patch, pot ? 0 : slot, by, SyncSource.Chain, qty is { } q ? [new SyncYield(8165, q)] : null, seedQty, seedItem);
+            patch, pot ? 0 : slot, by, SyncSource.Chain, qty is { } q ? [new SyncYield(8165, q)] : null, seedQty, seedItem, soil);
 
     [Fact]
     public void TheHistoryCountSaysHowManyAndSince()
@@ -817,5 +817,34 @@ public class WindowFormatTests
         var utcCell = waterSoonCell with { WaterBy = DateTimeOffset.Parse("2026-11-08T21:00:00Z") }; // 15:00 CST
         Assert.Equal("Krakka Root · Bed 1 · stage 1\nWater soon · by Sun 15:00 (3h 0m)",
             WindowFormat.CellHover(utcCell, isPot: false, "Krakka Root", utcCheck, central));
+    }
+
+    // ------------------------------------------------------------------ History soil hover
+
+    private static readonly DomainTables Tables = DomainTables.Load();
+
+    [Fact]
+    public void APlantedRowHoverNamesAKnownTopsoil()
+        => Assert.Equal("soil: Grade 3 Thanalan Topsoil",
+            WindowFormat.HistorySoil(HistoryRow(HistoryKind.Plant, soil: 7766), Tables.SoilByItemId));
+
+    [Fact]
+    public void APlantedRowHoverResolvesPottingSoilThroughItemNamesAndFallsBackToId()
+    {
+        var potting = HistoryRow(HistoryKind.Plant, pot: true, soil: 15945);
+        Assert.Equal("soil: Potting Soil",
+            WindowFormat.HistorySoil(potting, Tables.SoilByItemId, id => id == 15945 ? "Potting Soil" : null));
+        Assert.Equal("soil: item 15945",
+            WindowFormat.HistorySoil(potting, Tables.SoilByItemId));
+        Assert.Equal("soil: item 15945",
+            WindowFormat.HistorySoil(potting, Tables.SoilByItemId, _ => " "));
+    }
+
+    [Fact]
+    public void AbsentSoilAndHarvestRowsCarryNoSoilHover()
+    {
+        Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Plant, soil: null), Tables.SoilByItemId));
+        Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Plant, soil: 0), Tables.SoilByItemId));
+        Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Harvest, soil: 7766), Tables.SoilByItemId));
     }
 }

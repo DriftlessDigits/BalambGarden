@@ -90,15 +90,21 @@ internal static class YieldsTab
     {
         ImGui.TextUnformatted(title);
 
+        var hasCross = columns == BedColumns.Length;
+        var flags = ImGuiTableFlags.SizingFixedFit | (hasCross ? ImGuiTableFlags.None : ImGuiTableFlags.NoHostExtendX);
         using var pad = ImRaii.PushStyle(ImGuiStyleVar.CellPadding, new Vector2(10f, 2f));
-        using var table = ImRaii.Table(id, columns, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoHostExtendX);
+        using var table = ImRaii.Table(id, columns, flags);
         if (!table.Success)
             return;
 
         ImGui.TableSetupColumn(BedColumns[0], ImGuiTableColumnFlags.WidthFixed, cropWidth);
         for (var c = 1; c < columns; c++)
-            ImGui.TableSetupColumn(BedColumns[c], ImGuiTableColumnFlags.WidthFixed,
-                c == BedColumns.Length - 1 ? 0f : ImGui.CalcTextSize(BedColumns[c]).X);
+        {
+            if (c == BedColumns.Length - 1)
+                ImGui.TableSetupColumn(BedColumns[c], ImGuiTableColumnFlags.WidthStretch);
+            else
+                ImGui.TableSetupColumn(BedColumns[c], ImGuiTableColumnFlags.WidthFixed, ImGui.CalcTextSize(BedColumns[c]).X);
+        }
 
         ImGui.TableNextRow();
         for (var c = 0; c < columns; c++)
@@ -209,8 +215,14 @@ internal static class YieldsTab
 
         Count(row.Planted);
         Count(row.Harvested);
-        if (row.Unmatched > 0 && ImGui.IsItemHovered())
-            ImGui.SetTooltip(WindowFormat.UnmatchedHover(row.Unmatched, since, row.IsPot));
+        var hoveredHarvested = ImGui.IsItemHovered();
+        if (row.Unmatched > 0)
+        {
+            ImGui.SameLine(0f, 1f);
+            ImGui.TextColored(Palette.TextDim, "*");
+            if (hoveredHarvested || ImGui.IsItemHovered())
+                ImGui.SetTooltip(WindowFormat.UnmatchedHover(row.Unmatched, since, row.IsPot));
+        }
         Count(row.Growing);
         Count(row.Lost);
         Count(row.Gathered, onion);
@@ -235,7 +247,9 @@ internal static class YieldsTab
         ImGui.TableNextColumn();
         if (row.Seeds.Count > 0)
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextUnformatted(WindowFormat.SeedShares(row.Seeds, WindowText.SeedName));
+            ImGui.PopTextWrapPos();
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(WindowFormat.SeedCounts(row.Seeds, WindowText.SeedName));
         }

@@ -5,7 +5,6 @@ using BalambGarden.Engine.Derivations;
 using BalambGarden.Engine.Ledger;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
 
@@ -17,28 +16,25 @@ public class ConfigWindow : Window, IDisposable
 
     public ConfigWindow(Plugin plugin) : base("Balamb Garden Settings###BalambGardenConfig")
     {
-        Flags = ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar |
-                ImGuiWindowFlags.NoScrollWithMouse;
+        Flags = ImGuiWindowFlags.NoCollapse;
 
-        Size = new Vector2(Width, MinHeight);
-        SizeCondition = ImGuiCond.Always;
+        Size = new Vector2(DefaultWidth, DefaultHeight);
+        SizeCondition = ImGuiCond.FirstUseEver;
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(MinWidth, MinHeight),
+            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
+        };
 
         configuration = Plugin.Configuration;
     }
 
     public void Dispose() { }
 
-    private const float Width = 400f, MinHeight = 500f;
-
-    /// <summary>The height the last frame's content needed, unscaled. The foreign hands section
-    /// grows with the hands on record and the window has no scrollbar, so it grows past
-    /// <see cref="MinHeight"/> to fit rather than clip a row.</summary>
-    private float contentHeight = MinHeight;
+    private const float DefaultWidth = 500f, DefaultHeight = 480f, MinWidth = 480f, MinHeight = 340f;
 
     public override void PreDraw()
     {
-        Size = new Vector2(Width, Math.Max(MinHeight, contentHeight));
-
         // Flags must be added or removed before Draw() is being called, or they won't apply
         if (configuration.IsConfigWindowMovable)
         {
@@ -58,6 +54,22 @@ public class ConfigWindow : Window, IDisposable
         ImGui.Separator();
         DrawHands();
         ImGui.Separator();
+        if (ImGui.CollapsingHeader("Advanced"))
+            DrawAdvanced();
+    }
+
+    private void DrawAdvanced()
+    {
+        var trail = configuration.TrailEnabled;
+        if (ImGui.Checkbox("Debug trail - append receipts to trail.jsonl", ref trail))
+        {
+            configuration.TrailEnabled = trail;
+            configuration.Save();
+        }
+
+        ImGui.Separator();
+        using var sliderWidth = ImRaii.ItemWidth(Math.Clamp(ImGui.GetContentRegionAvail().X * 0.46f, 160f, 260f));
+
         DrawSensing();
         ImGui.Separator();
         ImGui.Text("Tend pacing");
@@ -89,8 +101,6 @@ public class ConfigWindow : Window, IDisposable
             configuration.JitterMS = jitter;
             configuration.Save();
         }
-
-        contentHeight = (ImGui.GetCursorPosY() + ImGui.GetStyle().WindowPadding.Y) / ImGuiHelpers.GlobalScale;
     }
 
     // Fingerprint memo: HKDF twice per frame would be pure waste, and the value only
@@ -293,13 +303,6 @@ public class ConfigWindow : Window, IDisposable
             configuration.TwelveHourClock = twelveHour;
             configuration.Save();
             BalambGarden.Engine.Derivations.WindowFormat.TwelveHourClock = twelveHour;
-        }
-
-        var trail = configuration.TrailEnabled;
-        if (ImGui.Checkbox("Debug trail - append receipts to trail.jsonl", ref trail))
-        {
-            configuration.TrailEnabled = trail;
-            configuration.Save();
         }
 
         var autoFill = configuration.AutoFillPicker;

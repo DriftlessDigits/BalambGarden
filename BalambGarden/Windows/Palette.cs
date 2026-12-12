@@ -78,6 +78,10 @@ internal static class Palette
     /// <summary>Dim text: ages, counts at zero, labels.</summary>
     public static readonly Vector4 TextDim = new(0.55f, 0.55f, 0.55f, 1f);
 
+    /// <summary>Subdued text: planted rows in History, softer than harvested rows while still
+    /// comfortable to read.</summary>
+    public static readonly Vector4 TextSubtle = new(0.73f, 0.73f, 0.73f, 1f);
+
     // ------------------------------------------------------------------ structure: frames and rules
 
     /// <summary>A card's frame.</summary>
