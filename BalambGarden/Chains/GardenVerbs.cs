@@ -33,11 +33,11 @@ internal sealed class GardenVerbs(Plugin plugin)
     /// the game's own menu keeps the last word exactly as before the filter existed. A bed the
     /// game will not let us target is left out too (2026-11-07): interacting with it opens no
     /// dialogue, and the sweep would stall on it instead of moving on.</summary>
-    internal static List<BedObject> SweepBeds(EstateKey estate, PatchGroup patch)
+    internal List<BedObject> SweepBeds(EstateKey estate, PatchGroup patch)
     {
         IReadOnlyList<BedReading>? readings =
             Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } key
-            && CensusPump.LastOutdoor.TryGetValue(key, out var read) ? read : null;
+            && plugin.ArrivalMapWatcher.LastOutdoor.TryGetValue(key, out var read) ? read : null;
 
         return patch.Beds.Where(b =>
         {
@@ -110,7 +110,7 @@ internal sealed class GardenVerbs(Plugin plugin)
     private string? Replant(EstateKey estate, PatchGroup patch, int? onlySlot)
     {
         // The freshest possible read: ripeness decides which beds are in, same as pots.
-        CensusPump.SightNow();
+        plugin.ArrivalMapWatcher.SightNow();
 
         var plan = ReplantPlan.DefaultFor(estate, patch.Ordinal);
         if (onlySlot is { } only)
@@ -119,7 +119,7 @@ internal sealed class GardenVerbs(Plugin plugin)
                 plan.Seeds.Remove(slot);
         }
         if (Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } mapKey
-            && CensusPump.LastOutdoor.TryGetValue(mapKey, out var readings))
+            && plugin.ArrivalMapWatcher.LastOutdoor.TryGetValue(mapKey, out var readings))
         {
             foreach (var slot in plan.Seeds.Keys.ToList())
             {
@@ -142,7 +142,7 @@ internal sealed class GardenVerbs(Plugin plugin)
                 + string.Join(", ", soils.Select(s => s.Name)) + ") - use Cycle... to pick one";
 
         plan.SoilItemId = soils[0].ItemId;
-        if (CycleChain.PreflightError(patch, plan) is { } refusal)
+        if (plugin.CycleChain.PreflightError(patch, plan) is { } refusal)
             return refusal;
 
         plugin.CycleChain.Run(patch, plan);
@@ -165,10 +165,10 @@ internal sealed class GardenVerbs(Plugin plugin)
     /// cosmos). A dead plant (stage 5, "beyond hope") drinks nothing either, so the list is the
     /// stages below ripe (rethink slice 23). An unkeyed pot stays a per-row press - with no map key
     /// there is nothing honest to claim the water against, and a sweep should not queue guesses.</summary>
-    internal static List<PotObject> WaterablePots(List<PotObject> pots)
+    internal List<PotObject> WaterablePots(List<PotObject> pots)
         => pots
             .Where(p => p.InReach && p.MapKey is { } key
-                && CensusPump.LastIndoor.TryGetValue(key, out var reading)
+                && plugin.ArrivalMapWatcher.LastIndoor.TryGetValue(key, out var reading)
                 && reading.Occupied && reading.Stage < PotWiltRule.RipeStage)
             .ToList();
 
@@ -214,7 +214,7 @@ internal sealed class GardenVerbs(Plugin plugin)
     {
         // The freshest possible read: ripeness decides who is in the sweep, and a stale
         // stage would build the wrong queue (same rule as the patch cycle).
-        CensusPump.SightNow();
+        plugin.ArrivalMapWatcher.SightNow();
 
         var pots = ObjectSensor.AllPots();
         var candidates = records

@@ -9,8 +9,7 @@ using BalambGarden.Engine.Sync;
 namespace BalambGarden;
 
 /// <summary>The v2 spine: one ledger file, one census brain, one debug trail, one receipt log,
-/// and - since 2026-10-14 - one garden history. The POC ledger (Configuration.Ledger) is never
-/// read - fresh start by spec.</summary>
+/// and - since 2026-10-14 - one garden history.</summary>
 public sealed class GardenService
 {
     private readonly string ledgerPath;
@@ -280,6 +279,29 @@ public sealed class GardenService
         if (History.Record(HistoryEntry.FromOwn(entry, ownUser)))
             SaveHistory();
         return entry;
+    }
+
+    /// <summary>Guarded append contract shared by sighting and receipt paths: a receipt line may
+    /// refuse (no era minted yet, ruled at <see cref="ReceiptLog.Append"/>), and the callers are a
+    /// chat handler and the frame tick - a lost line is a smaller harm than a dead tick. The caller
+    /// owns <see cref="SaveReceipts"/>, batched at its own boundary.</summary>
+    internal bool TryAppendOwn(
+        SyncKind kind, SyncSource source, DateTimeOffset at, EstateKey estate, bool isPot,
+        int patchOrdinal, int bedSlot, ushort patchId, int potKey, SyncData? data = null, ulong houseId = 0)
+    {
+        try
+        {
+            AppendOwn(
+                kind, source, at, estate, isPot,
+                patchOrdinal: patchOrdinal, bedSlot: bedSlot, patchId: patchId, potKey: potKey,
+                data: data, houseId: houseId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning($"[Sync] {kind} receipt not written to history: {ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>Stamps the log's current era, counter and this machine into config - what

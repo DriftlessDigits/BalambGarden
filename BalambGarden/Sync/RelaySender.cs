@@ -20,22 +20,33 @@ namespace BalambGarden.Sync;
 ///
 /// <para>Empty passphrase = sync off = zero network surface (ruling 16). The check is first,
 /// every tick.</para></summary>
-internal static class RelaySender
+internal sealed class RelaySender : IDisposable
 {
     private static readonly TimeSpan IdlePace = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DamBackoff = TimeSpan.FromMinutes(15);
 
-    private static DateTime nextAttemptUtc = DateTime.MinValue;
-    private static bool inFlight;
-    private static string lastRefusalWarned = "";
+    private readonly GardenService garden;
+    private readonly Configuration configuration;
+    private DateTime nextAttemptUtc = DateTime.MinValue;
+    private bool inFlight;
+    private string lastRefusalWarned = "";
+    private volatile bool disposed;
 
-    internal static void Tick()
+    internal RelaySender(GardenService garden, Configuration configuration)
     {
-        if (inFlight || DateTime.UtcNow < nextAttemptUtc)
+        this.garden = garden;
+        this.configuration = configuration;
+    }
+
+    public void Dispose() => disposed = true;
+
+    internal void Tick()
+    {
+        if (disposed || inFlight || DateTime.UtcNow < nextAttemptUtc)
             return;
 
-        var phrase = Plugin.Configuration.SyncPassphrase;
+        var phrase = configuration.SyncPassphrase;
         if (phrase.Length == 0)
             return;
 
@@ -43,12 +54,12 @@ internal static class RelaySender
         // must not mean 60 walks a second.
         nextAttemptUtc = DateTime.UtcNow + IdlePace;
 
-        var user = Plugin.Configuration.SyncUserId;
+        var user = configuration.SyncUserId;
         if (user.Length == 0)
             return;   // WireSyncIdentity mints at load; empty here means load never ran
 
         var batch = WireOutbox.Build(
-            Plugin.Garden.Receipts, user, HouseholdKeys.NamingKey(phrase));
+            garden.Receipts, user, HouseholdKeys.NamingKey(phrase));
 
         if (batch.Refusal is { } refusal)
         {
@@ -92,10 +103,12 @@ internal static class RelaySender
                 var inserted = ParseInserted(payload);
                 await Svc.Framework.RunOnFrameworkThread(() =>
                 {
+                    if (disposed)
+                        return;
                     // The ack is the relay saying it HOLDS these ids - duplicates included
                     // (kept acks re-sends too), so the mark is safe on any 200.
-                    Plugin.Garden.Receipts.MarkSent(throughSeq);
-                    Plugin.Garden.SaveReceipts();
+                    garden.Receipts.MarkSent(throughSeq);
+                    garden.SaveReceipts();
                     Plugin.Log.Information(
                         $"[Sync] sent {count} receipt(s) through seq {throughSeq}"
                         + (inserted is { } n ? $" ({n} new to the relay)" : ""));
@@ -115,7 +128,7 @@ internal static class RelaySender
     /// <summary>Failure never touches the log: the outbox still holds everything, and the
     /// next attempt re-builds the same batch - the relay's idempotent insert makes a repeat
     /// harmless even if this failure was actually a lost ack.</summary>
-    private static void Backoff(string why)
+    private void Backoff(string why)
     {
         nextAttemptUtc = DateTime.UtcNow + FailureBackoff;
         Plugin.Log.Warning(

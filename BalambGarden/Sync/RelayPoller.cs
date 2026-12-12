@@ -25,31 +25,44 @@ namespace BalambGarden.Sync;
 /// or dropped loudly as unparseable. <see cref="ForeignApply.AbsorbPage"/> owns that
 /// invariant - apply and cursor advance are one tested Engine call, not statement order
 /// here.</para></summary>
-internal static class RelayPoller
+internal sealed class RelayPoller : IDisposable
 {
     private static readonly TimeSpan AtEstatePace = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan IdlePace = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ZoneInSettle = TimeSpan.FromSeconds(8);
 
-    private static DateTime nextPollUtc = DateTime.MinValue;
-    private static bool inFlight;
+    private readonly GardenService garden;
+    private readonly Configuration configuration;
+    private readonly Game.ArrivalMapWatcher mapWatcher;
+    private DateTime nextPollUtc = DateTime.MinValue;
+    private bool inFlight;
+    private volatile bool disposed;
+
+    internal RelayPoller(GardenService garden, Configuration configuration, Game.ArrivalMapWatcher mapWatcher)
+    {
+        this.garden = garden;
+        this.configuration = configuration;
+        this.mapWatcher = mapWatcher;
+    }
+
+    public void Dispose() => disposed = true;
 
     /// <summary>A zone line: pull the next poll to just past the settle beat, never push it
     /// out (a poll already due stays due).</summary>
-    internal static void NoteZoneIn()
+    internal void NoteZoneIn()
     {
         var soon = DateTime.UtcNow + ZoneInSettle;
         if (soon < nextPollUtc)
             nextPollUtc = soon;
     }
 
-    internal static void Tick()
+    internal void Tick()
     {
-        if (inFlight || DateTime.UtcNow < nextPollUtc)
+        if (disposed || inFlight || DateTime.UtcNow < nextPollUtc)
             return;
 
-        var phrase = Plugin.Configuration.SyncPassphrase;
+        var phrase = configuration.SyncPassphrase;
         if (phrase.Length == 0)
             return;
 
@@ -58,7 +71,7 @@ internal static class RelayPoller
 
         inFlight = true;
         var url = RelayClient.Endpoint(
-            "?since=" + Uri.EscapeDataString(Plugin.Garden.Ledger.RelayCursor));
+            "?since=" + Uri.EscapeDataString(garden.Ledger.RelayCursor));
 
         Task.Run(async () =>
         {
@@ -82,32 +95,35 @@ internal static class RelayPoller
 
                 await Svc.Framework.RunOnFrameworkThread(() =>
                 {
+                    if (disposed)
+                        return;
+
                     if (page.Receipts.Count == 0)
                     {
                         // Caught up; the echoed cursor equals ours. The one thing still owed
                         // on a quiet poll is a history write that failed last time - rows
                         // already in memory, cursor held until they are on disk.
-                        if (Plugin.Garden.History.Dirty && Plugin.Garden.SaveHistory())
+                        if (garden.History.Dirty && garden.SaveHistory())
                             Plugin.Log.Information("[Sync] history save retried and landed");
                         return;
                     }
 
                     var now = DateTimeOffset.UtcNow;
                     var outcome = ForeignApply.AbsorbPage(
-                        Plugin.Garden.Ledger, page, Plugin.Configuration.SyncUserId, now,
-                        Plugin.Garden.History, Plugin.Garden.SaveHistory);
+                        garden.Ledger, page, configuration.SyncUserId, now,
+                        garden.History, garden.SaveHistory);
 
                     // The parking lot re-runs on every page while anything is held, not only
                     // after a mint (pass-3 #5): a row held back by a failed history save
                     // must not wait days for the next census visit.
                     var rebases = new List<RebaseEvent>(outcome.Rebases);
-                    var landed = Plugin.Garden.Ledger.ForeignHold.Count > 0
+                    var landed = garden.Ledger.ForeignHold.Count > 0
                         ? ForeignApply.RetryParked(
-                            Plugin.Garden.Ledger, now, Plugin.Garden.History, Plugin.Garden.SaveHistory, rebases)
+                            garden.Ledger, now, garden.History, garden.SaveHistory, rebases)
                         : 0;
 
-                    Plugin.Garden.Save();
-                    Game.CensusPump.ReportRebases(rebases);
+                    garden.Save();
+                    mapWatcher.ReportRebases(rebases);
                     Report(outcome, landed);
                 }).ConfigureAwait(false);
             }
@@ -122,7 +138,7 @@ internal static class RelayPoller
         });
     }
 
-    private static void Report(ForeignOutcome outcome, int landed)
+    private void Report(ForeignOutcome outcome, int landed)
     {
         if (outcome.Applied > 0 || outcome.Parked > 0 || landed > 0)
             Plugin.Log.Information(
@@ -138,7 +154,7 @@ internal static class RelayPoller
 
         if (!outcome.CursorAdvanced)
             Plugin.Log.Warning(
-                $"[Sync] history save failed - cursor held at {Plugin.Garden.Ledger.RelayCursor}; "
+                $"[Sync] history save failed - cursor held at {garden.Ledger.RelayCursor}; "
                 + "the page is fetched again next poll and re-recorded by id");
 
         if (outcome.Dropped > 0)
@@ -147,7 +163,7 @@ internal static class RelayPoller
                 + "(the count is the instrument; a growing number means a sender is minting bad ids)");
     }
 
-    private static void Backoff(string why)
+    private void Backoff(string why)
     {
         nextPollUtc = DateTime.UtcNow + FailureBackoff;
         Plugin.Log.Warning($"[Sync] poll failed ({why}) - retrying in {FailureBackoff.TotalMinutes:0}m");

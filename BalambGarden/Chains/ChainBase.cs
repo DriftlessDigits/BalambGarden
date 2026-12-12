@@ -95,7 +95,6 @@ internal abstract class ChainBase : IDisposable
         pace = new RunPace(SeedMsPerUnit());
         TotalUnits = units;
         LastOutcome = startOutcome;
-        running = this;
         return true;
     }
 
@@ -131,17 +130,12 @@ internal abstract class ChainBase : IDisposable
     /// wait steps poll this and abort themselves.</summary>
     protected bool StopRequested => stopRequested;
 
-    /// <summary>The run on the floor right now - for the few things outside a chain that
-    /// legitimately have something to tell its feed, namely the census when a late bind
-    /// claims beds whose lines have already been printed.</summary>
-    private static ChainBase? running;
-
-    /// <summary>Adds a line to the running chain's feed, if there is one. Never a unit:
+    /// <summary>Adds a line to this chain's feed while it is running. Never a unit:
     /// somebody else's news must not move this run's progress or its ETA.</summary>
-    internal static void NoteOnActiveRun(string line)
+    internal void AddNote(string line)
     {
-        if (running is { Busy: true } chain)
-            chain.Report.Add(line);
+        if (Busy)
+            Report.Add(line);
     }
 
     /// <summary>Unit-boundary gate. Enqueue as each unit's first task: true = carry on,

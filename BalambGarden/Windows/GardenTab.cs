@@ -60,20 +60,20 @@ internal static class GardenTab
 
         foreach (var card in cards)
         {
-            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(card.Estate) : null, now, host);
+            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(plugin, card.Estate) : null, now, host);
             ImGui.Spacing();
         }
 
         DrawLanes(cards, now);
     }
 
-    private static HereObjects ObjectsAt(EstateRecord estate)
+    private static HereObjects ObjectsAt(Plugin plugin, EstateRecord estate)
     {
         var inside = EstateSensor.IsInside();
         return new HereObjects(estate,
             !inside && !estate.Key.IsIndoorOnly ? ObjectSensor.Patches() : [],
             inside ? ObjectSensor.AllPots() : [],
-            CensusPump.CoveredHere);
+            plugin.ArrivalMapWatcher.CoveredHere);
     }
 
     // ------------------------------------------------------------------ the timeline lanes
@@ -414,7 +414,7 @@ internal static class GardenTab
             return;
         }
 
-        var sweep = inReach.Select(p => (Patch: p, Beds: GardenVerbs.SweepBeds(estate, p))).ToList();
+        var sweep = inReach.Select(p => (Patch: p, Beds: plugin.Verbs.SweepBeds(estate, p))).ToList();
         var totalBeds = sweep.Sum(s => s.Beds.Count);
         var drewOne = false;
         if (totalBeds == 0)
@@ -452,7 +452,7 @@ internal static class GardenTab
 
     private static void DrawPotButtons(Plugin plugin, VisitCard card, HereObjects here)
     {
-        var waterable = GardenVerbs.WaterablePots(here.Pots);
+        var waterable = plugin.Verbs.WaterablePots(here.Pots);
         var ripeInReach = GardenVerbs.AnyRipePotOnCardInReach(card, here.Pots);
         if (waterable.Count > 0)
         {
@@ -509,7 +509,7 @@ internal static class GardenTab
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
         {
-            var sweep = GardenVerbs.SweepBeds(here.Estate.Key, patch);
+            var sweep = plugin.Verbs.SweepBeds(here.Estate.Key, patch);
             var hasSweep = sweep.Count > 0;
             if (!hasSweep)
                 ImGui.TextDisabled("ripe or empty - nothing to water");

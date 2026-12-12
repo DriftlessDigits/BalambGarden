@@ -103,7 +103,7 @@ public class MainWindow : Window, IDisposable
         var estates = Plugin.Garden.Ledger.Estates.ToList();
         var cards = GardenBoard.Cards(
             estates, Plugin.Garden.Census.LedgerBeds, RosterSensor.Current(),
-            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Settle.Holds);
+            Plugin.Tables, now, plugin.ArrivalMapWatcher.StandingAt(here), plugin.ArrivalMapWatcher.Settle.Holds);
 
         DrawVerdict(cards, now);
         DrawLocatorNotes(estates, here);
@@ -259,11 +259,11 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private static void DrawLocatorNotes(List<EstateRecord> estates, EstateKey? here)
+    private void DrawLocatorNotes(List<EstateRecord> estates, EstateKey? here)
     {
         if (estates.Count == 0)
             ImGui.TextDisabled("No estates recorded yet - stand in a garden the game grants you and it fills in.");
-        else if (here is { } key && estates.All(e => e.Key != key) && CensusPump.CoveredHere)
+        else if (here is { } key && estates.All(e => e.Key != key) && plugin.ArrivalMapWatcher.CoveredHere)
             ImGui.TextDisabled($"{key.DisplayLabel()} - reading the estate...");
 
         if (MapSensor.UnreadableCount > 0)
@@ -367,7 +367,7 @@ public class MainWindow : Window, IDisposable
         DrawPlantSeedCombo(state, includeExtraSeeds: true, manualOption);
 
         string? refusal;
-        if (!CensusPump.CoveredHere)
+        if (!plugin.ArrivalMapWatcher.CoveredHere)
             refusal = "Balamb doesn't act here - not on your teleport list";
         else if (!hasPot)
             refusal = "walk closer";
@@ -383,7 +383,7 @@ public class MainWindow : Window, IDisposable
             refusal = state.Refusal;
 
         if (refusal is not null)
-            ImGui.TextColored(!hasPot || !pot.InReach || !CensusPump.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+            ImGui.TextColored(!hasPot || !pot.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || refusal is not null))
         {
@@ -401,7 +401,7 @@ public class MainWindow : Window, IDisposable
 
     private void DrawBedPlantPopupBody(PlantPopupState state, string manualOption)
     {
-        CycleChain.RefreshForPlanning();
+        plugin.CycleChain.RefreshForPlanning();
 
         var patches = ObjectSensor.Patches();
         var patch = patches.FirstOrDefault(p => p.Ordinal == state.PatchOrdinal);
@@ -412,14 +412,14 @@ public class MainWindow : Window, IDisposable
         DrawPlantSoilCombo(state, soils, manualOption);
         DrawPlantSeedCombo(state, includeExtraSeeds: false, manualOption);
 
-        var refusal = !CensusPump.CoveredHere
+        var refusal = !plugin.ArrivalMapWatcher.CoveredHere
             ? "Balamb doesn't act here - not on your teleport list"
             : patch is null
                 ? $"walk closer to patch {state.PatchOrdinal + 1}"
-                : CycleChain.PlantPreflightError(patch, state.BedSlot, state.SoilItemId, state.SeedItemId) ?? state.Refusal;
+                : plugin.CycleChain.PlantPreflightError(patch, state.BedSlot, state.SoilItemId, state.SeedItemId) ?? state.Refusal;
 
         if (refusal is not null)
-            ImGui.TextColored(patch is null || !patch.InReach || !CensusPump.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+            ImGui.TextColored(patch is null || !patch.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || refusal is not null))
         {
@@ -519,7 +519,7 @@ public class MainWindow : Window, IDisposable
             return;
         }
 
-        CycleChain.RefreshForPlanning();
+        plugin.CycleChain.RefreshForPlanning();
         var patch = ObjectSensor.Patches().FirstOrDefault(p => p.Ordinal == target.Ordinal);
 
         PositionBesideHost(hostPos, hostSize, 360f);
@@ -556,15 +556,15 @@ public class MainWindow : Window, IDisposable
                 if (ImGui.Checkbox("Anchor tend round (tend every bed after planting)", ref anchor))
                     plan.AnchorTendRound = anchor;
 
-                var refusal = !CensusPump.CoveredHere
+                var refusal = !plugin.ArrivalMapWatcher.CoveredHere
                     ? "Balamb doesn't act here - not on your teleport list"
                     : patch is null
                         ? $"walk closer to patch {target.Ordinal + 1}"
-                        : CycleChain.PreflightError(patch, plan);
+                        : plugin.CycleChain.PreflightError(patch, plan);
 
                 if (refusal is not null)
                 {
-                    ImGui.TextColored(patch is null || !patch.InReach || !CensusPump.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+                    ImGui.TextColored(patch is null || !patch.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
                     if (armedButton == "cycle")
                         armedButton = null;
                 }
