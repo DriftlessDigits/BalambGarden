@@ -42,14 +42,9 @@ public sealed record LoggedReceipt(
     [property: JsonPropertyName("data")] SyncData Data,
     [property: JsonPropertyName("houseId")] ulong HouseId = 0);
 
-/// <summary>The local append-only receipt log. One structure, two duties: (a) local history -
-/// "already fed within the hour" and future pacing analysis read it; (b) the sync outbox
-/// source - unsent entries become wire <see cref="SyncReceipt"/>s at send time. The ledger
-/// (ClaimedBed) keeps current state and the observation anchors; the history lives here, and
-/// the two never duplicate each other's job.
-///
-/// <para>Append-only is a law, not a habit: no method on this type edits or removes an entry.
-/// Corrections arrive as later facts.</para></summary>
+/// <summary>The local receipt outbox (schema ratified 2026-08-23; pruned on ack since v0.5):
+/// unsent entries become wire <see cref="SyncReceipt"/>s at send time. Permanent garden history
+/// lives in <see cref="Ledger.GardenHistory"/> and current state lives in the ledger.</summary>
 public sealed class ReceiptLog
 {
     // 2 = entries bank HouseId (option A, 2026-08-29). A fresh log is born current; only a
@@ -127,11 +122,10 @@ public sealed class ReceiptLog
     /// restart; a missed mint hands the relay two different facts under one id. Every trigger
     /// check (see <c>EraGuard</c>) therefore fails toward minting.</para>
     ///
-    /// <para>Entries survive deliberately: their history value ("fed at 3am") is local and
-    /// still true, and <see cref="LastFertilizedAt"/> keeps answering from them. They keep the
-    /// era they were stamped with, so they are history and nothing else - <see cref="Unsent"/>
-    /// speaks only for the current era, and a retired era's entries never re-ship even though
-    /// their Seq numbers now sit above a zeroed <see cref="LastSentSeq"/>.</para></summary>
+    /// <summary>Retired-era entries keep the era they were stamped with until pruned, so they
+    /// are never re-shipped - <see cref="Unsent"/> speaks only for the current era, and a retired
+    /// era's entries never enter the outbox even though their Seq numbers sit above a zeroed
+    /// <see cref="LastSentSeq"/>.</summary>
     public void MintEra(string era)
     {
         // The boundary check lives here, not at Append: an era is either a minted slug or
@@ -144,27 +138,6 @@ public sealed class ReceiptLog
         LastSentSeq = 0;
     }
 
-    /// <summary>When this exact entity was last fertilized, or null if it never was. Identity
-    /// is pot-ness first: a pot and a bed carrying the same numbers are different gardens
-    /// (EstateKey's binding namespaces say so) and must never answer for each other.
-    ///
-    /// <para>Era-BLIND on purpose: history is history whichever era minted it.</para></summary>
-    public DateTimeOffset? LastFertilizedAt(
-        EstateKey estate, bool isPot, int potKey, int patchOrdinal, int bedSlot)
-    {
-        DateTimeOffset? latest = null;
-        foreach (var e in Entries)
-        {
-            if (e.Kind != SyncKind.Fertilize || e.Estate != estate || e.IsPot != isPot)
-                continue;
-            if (isPot ? e.PotKey != potKey : e.PatchOrdinal != patchOrdinal || e.BedSlot != bedSlot)
-                continue;
-            if (latest is null || e.At > latest)
-                latest = e.At;
-        }
-        return latest;
-    }
-
     /// <summary>The outbox: everything the relay has not been told about, in Seq order.
     ///
     /// <para>Scoped to the CURRENT era. A retired era's entries are history, never cargo: their
@@ -175,14 +148,21 @@ public sealed class ReceiptLog
     public IReadOnlyList<LoggedReceipt> Unsent()
         => Entries.Where(e => e.Era == Era && e.Seq > LastSentSeq).OrderBy(e => e.Seq).ToList();
 
-    /// <summary>Raises the high-water mark. A lower value is ignored, never obeyed: a send
-    /// that reports less progress than a previous one is a stale ack, and honoring it would
-    /// re-send receipts the relay already holds.</summary>
+    /// <summary>Raises the high-water mark and prunes acknowledged entries (current-era
+    /// entries at or below <see cref="LastSentSeq"/> and any retired older eras). A lower value is
+    /// ignored, never obeyed: a send that reports less progress than a previous one is a stale ack,
+    /// and honoring it would re-send receipts the relay already holds.</summary>
     public void MarkSent(long throughSeq)
     {
-        if (throughSeq > LastSentSeq)
-            LastSentSeq = throughSeq;
+        if (throughSeq <= LastSentSeq)
+            return;
+
+        LastSentSeq = throughSeq;
+        PruneAcknowledged();
     }
+
+    private void PruneAcknowledged()
+        => Entries.RemoveAll(e => e.Era != Era || e.Seq <= LastSentSeq);
 
     // Persistence options, mirroring LedgerStore rather than SyncReceipt.WireOptions: this
     // file is a local store read only by us, so it takes the ledger's shape (indented for a
@@ -198,6 +178,11 @@ public sealed class ReceiptLog
     public string ToJson() => JsonSerializer.Serialize(this, Options);
 
     public static ReceiptLog FromJson(string json)
-        => JsonSerializer.Deserialize<ReceiptLog>(json, Options)
-           ?? throw new InvalidOperationException("Receipt log JSON deserialized to null");
+    {
+        var log = JsonSerializer.Deserialize<ReceiptLog>(json, Options)
+                  ?? throw new InvalidOperationException("Receipt log JSON deserialized to null");
+        log.Entries ??= [];
+        log.PruneAcknowledged();
+        return log;
+    }
 }

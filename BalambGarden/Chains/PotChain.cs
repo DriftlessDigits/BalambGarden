@@ -33,7 +33,10 @@ namespace BalambGarden.Chains;
 /// exactly one entry, and if that entry is not the one the furniture vector named, the
 /// correspondence has an exception and this chain says so loudly.</para>
 /// </summary>
-internal sealed unsafe class PotChain : ChainBase
+internal sealed unsafe class PotChain(
+    ArrivalMapWatcher mapWatcher,
+    PendingReceiptDesk receiptDesk,
+    ObtainWatch obtainWatch) : ChainBase
 {
     /// <summary>Pot cadence has no between-beds delay - bare TendPace between pots plus a
     /// few paced clicks each (Open at line ~257). The base seed would price a pot run like
@@ -250,7 +253,7 @@ internal sealed unsafe class PotChain : ChainBase
             static r => r.Occupied && !PotWiltRule.Claims(r.Wilt, r.Stage), "wilting");
         TaskManager.Enqueue(() =>
         {
-            CensusPump.SightNow();
+            mapWatcher.SightNow();
             return true;
         }, "sight");
     }
@@ -271,9 +274,9 @@ internal sealed unsafe class PotChain : ChainBase
                 return false;
             _nextDisplayPoll = DateTime.UtcNow.AddMilliseconds(SettlePollMS);
 
-            CensusPump.RefreshDisplayOnly();
+            mapWatcher.RefreshDisplayOnly();
             var missing = wanted.Where(k =>
-                !(CensusPump.LastIndoor.TryGetValue(k, out var r) && settled(r))).ToList();
+                !(mapWatcher.LastIndoor.TryGetValue(k, out var r) && settled(r))).ToList();
             if (missing.Count == 0)
                 return true;
 
@@ -380,8 +383,8 @@ internal sealed unsafe class PotChain : ChainBase
             // be a promise we could not keep. That path degrades honestly instead, opening late
             // and already delivered at the receipt.
             if (key is { } identified)
-                CensusPump.OpenAtAct(ReceiptVerb.PotWater, identified, plant);
-            _pendingReceipt = () => CensusPump.OnPotReceipt(
+                receiptDesk.OpenAtAct(ReceiptVerb.PotWater, identified, plant);
+            _pendingReceipt = () => receiptDesk.OnPotReceipt(
                 ReceiptVerb.PotWater, plant, key, FurnitureSource);
             return true;
         }
@@ -411,14 +414,14 @@ internal sealed unsafe class PotChain : ChainBase
             return true;
         }
 
-        _armedAt = ObtainWatch.Arm();
+        _armedAt = obtainWatch.Arm();
         // RULING 4: the option click above is the commit. Same asymmetry as the tend and the
         // sow: with a furniture key the pending opens now, without one it cannot. Opening
         // here is also what lets the self-capture instrument see the harvest line - the
         // candidate-close logger only listens while a pending is open, and the late open
         // (at delivery, a map settle away) started after the line had already printed.
         if (_potKey is { } identified)
-            CensusPump.OpenAtAct(ReceiptVerb.Harvest, identified, _plant);
+            receiptDesk.OpenAtAct(ReceiptVerb.Harvest, identified, _plant);
         Acted();
         return true;
     }
@@ -428,10 +431,10 @@ internal sealed unsafe class PotChain : ChainBase
     /// loot line in the meantime would overwrite it.</summary>
     private bool? AwaitHarvest()
     {
-        if (!ObtainWatch.FiredSince(_armedAt))
+        if (!obtainWatch.FiredSince(_armedAt))
             return false;
 
-        _obtained = ObtainWatch.ItemsSince(_armedAt);
+        _obtained = obtainWatch.ItemsSince(_armedAt);
         return true;
     }
 
@@ -536,13 +539,13 @@ internal sealed unsafe class PotChain : ChainBase
         // pot plan may hold soil 0 ("whatever you put in"), the question never does.
         _soil = PlantFlow.SoilItemId(check.Parts!.Soil);
         if (_potKey is { } identified)
-            CensusPump.OpenAtAct(ReceiptVerb.Plant, identified, _plant, _soil);
+            receiptDesk.OpenAtAct(ReceiptVerb.Plant, identified, _plant, _soil);
         Acted();
         return true;
     }
 
     /// <summary>The before half of the diff: a fresh indoor read taken just before a
-    /// map-changing verb. Deliberately MapSensor rather than CensusPump.SightNow - a sight
+    /// map-changing verb. Deliberately MapSensor rather than ArrivalMapWatcher.SightNow - a sight
     /// posts an observation to every claimed pot, and this read happens a dozen times
     /// during the settle poll, which would flush the eight-slot observation ring and take
     /// the receipt provenance with it.</summary>
@@ -611,14 +614,14 @@ internal sealed unsafe class PotChain : ChainBase
             }
 
             RecordOutcome(
-                CensusPump.OnPotReceipt(verb, _plant, key, FurnitureSource, _soil) + Obtained());
+                receiptDesk.OnPotReceipt(verb, _plant, key, FurnitureSource, _soil) + Obtained());
             return true;
         }
 
         if (changed.Count == 1)
         {
             RecordOutcome(
-                CensusPump.OnPotReceipt(verb, _plant, changed[0], "map diff", _soil) + Obtained());
+                receiptDesk.OnPotReceipt(verb, _plant, changed[0], "map diff", _soil) + Obtained());
             return true;
         }
 

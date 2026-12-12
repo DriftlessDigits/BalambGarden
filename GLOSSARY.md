@@ -132,16 +132,12 @@ One reading of the housing data the game publishes for a zone: species and stage
 _Avoid_: DataMap dump (the instrument), poll, snapshot
 
 **Settled read**:
-A map read taken once the map has answered after a zone line; it can still lag a stage, which the room re-read catches up. The map populates a beat late; a read that races it stands stale for the whole visit, so arrival and the front-door flip both retry until the map answers, and a chain sow waits for the read that shows its seed before its empty bed counts as news.
+A map read taken once the map has answered after a zone line; it can still lag a stage, which the **arrival settle** catches up. The map populates a beat late; a read that races it stands stale for the whole visit, so arrival and the front-door flip both retry until the map answers, and a chain sow waits for the read that shows its seed before its empty bed counts as news.
 _Avoid_: fresh read, confirmed read, stable read
 
-**Room re-read**:
-The census reading the side underfoot again after a settled read, a bounded few times: in the first minute after an arrival or a door, and a few seconds after an own-hand gardening line. A settled read can still be a stage behind, and the map catches up by itself; a re-read is how the record catches up with it, without the player leaving or pressing a verb. Never in an act's lag, never anywhere but the place that armed it.
-_Avoid_: poll, refresh (the display-only read), rescan, recheck
-
-**Look rule**:
-When a map read may overrule a planting's clock. The arrival read never does: every planting on that side whose clock speaks is held, and the card believes the clock. The room re-read's first arrival read (the 5 s look) releases a planting whose look agrees with the clock; one that disagrees stays held until the second (the 15 s look), which is then the truth, logged at warning level with the clock's state and both looks. Every read after is the room's truth. Leaving before the 15 s look leaves the clock speaking until the next arrival there. A look agrees on growing, ripe or dead and, for a pot, its wilt flag; a bed's living read agrees with a clock's wilting. Held in memory only.
-_Avoid_: trusted read (the soul's word for what the rule produces), confirmed read, stale read
+**Arrival settle**:
+The single one-to-five-second settle loop after arriving at a covered estate or crossing its front door (plus the ~3 s post-chat re-read for hand-disposed containers that emit no receipt). Unblocked by chains; holds any planting whose clock disagrees until a live read agrees or 5 s pass; logs per-change timing and per-arrival or short-visit summaries; guards against act lag (never wipes an empty bed while a chain sow settles, never re-stamps pot wilt within 10 s of tending). Replaced the retired **Room re-read** and **Look rule** in v0.5.
+_Avoid_: poll, look rule, room re-read, dual timer
 
 **The game wins**:
 The reconcile law: when the ledger and a live read disagree on anything the game publishes (species, stage, emptiness), the read is right. The ledger keeps only what the game does not publish.
@@ -166,7 +162,7 @@ The newest content reading on a record: species, stage, when, from which witness
 _Avoid_: current state, last seen (ambiguous with the stage bracket), snapshot
 
 **Planted-at**:
-The sowing instant, kept only when a plant receipt witnessed it, together with the hand that sowed. The one legitimate anchor for an exact ripe time.
+The sowing instant, kept only when a plant receipt witnessed it, together with the hand that sowed. The one legitimate anchor for an exact ripe time — unless disproved by a settled growing sighting more than three hours past its expected ripe time (`StaleAnchorGrace`), when the card falls back to stage brackets and real tends.
 _Avoid_: plant time, sow time, t0, anchor (planted-at is the anchor; the window is anchored)
 
 **Stage bracket**:
@@ -218,7 +214,7 @@ The permanent record of every plant and harvest by every hand, with yields, fore
 _Avoid_: log (that is the receipt log), archive, timeline, scoreboard (the purpose, not the name)
 
 **Receipt log**:
-The append-only file of this install's own acts and own stage changes. It doubles as the sync outbox; nothing in it is ever edited, including duplicates a since-fixed bug produced.
+The append-only file of this install's own acts and own stage changes. It doubles as the sync outbox; `MarkSent` prunes acknowledged rows in the current era and older eras while keeping `Era`, `Counter`, `LastSentSeq`, and the unsent tail, and entries themselves are never edited.
 _Avoid_: receipts file, event log, history (that is plants and harvests, both hands)
 
 **Trail**:
@@ -236,7 +232,7 @@ Every timer: a span from earliest to latest, never a point, carrying its provena
 _Avoid_: ETA (fine as the column label, never as the type of claim), estimate; for a ripe time, countdown and deadline (those are the water deadline's words)
 
 **Provenance**:
-What kind of claim a window is making: anchored, bracketed or estimated. Rendered on every number as a glyph, never by color alone.
+What kind of claim a window is making: anchored, bracketed or estimated. Carried in hovers (`(estimated)` / `(bracketed)`) and timeline lane marks (`Tick`, `Band`, `EstimatedBand`) — bracket tags (`[A]`, `[~]`, `[?]`) are hidden on cards, timeline labels, and the verdict so `~` stays unambiguously by-the-clock or approximate.
 _Avoid_: confidence (a number; provenance is a kind), source (that is the receipt's witness), quality
 
 **Anchored**:
@@ -280,7 +276,7 @@ The last instant this install's live map read showed a pot wilting under the pot
 _Avoid_: wilt flag (the raw byte), wilt state, saved wilt
 
 **Seen fine**:
-The last instant this install's live map read showed a growing pot (below ripe) not wilting. A crop not wilting was watered within its wilt hours, so it floors the pot's wilt clock at that instant minus them: a bound, never a receipt. A pot whose clock rests on the floor alone has its deadline at the look itself, so it reads water soon with a "?" ("may wilt any time - water to be safe"), never wilting, and dying ("may be dying - water now") from the floor's dying point, the earliest it could be. Said "seen fine 10m ago". Local only, like the wilt sighting; cleared by a reset.
+The last instant this install's live map read showed a growing pot (below ripe) not wilting. A crop not wilting was watered within its wilt hours, so it floors the pot's wilt clock at that instant minus them: a bound, never a receipt. Quietly drives normal amber (`water soon`) with `~` and a short hover (`Water soon · seen fine X ago`) — no `?` overlay or custom headline. Local only, like the wilt sighting; cleared by a reset.
 _Avoid_: watered (nothing was recorded), last checked, fine sighting
 
 **Tend sweep**:
@@ -312,28 +308,32 @@ The gold the pipeline's goal crop wears, Thavnairian Onion only: on the History 
 _Avoid_: badge, notification, highlight (a hover's), goal (alone: say goal crop)
 
 **Rollup**:
-The per-patch summary the dashboard rows carry: counts of claimed, ripe, due, overdue, danger, unknown, and the next ripe window. Pots roll up as one group per estate.
+_Retired in v0.5_: legacy per-patch summary on the deleted estate tabs and rollup/verdict engine, replaced by **Visit** cards and `GardenBoard.Verdict`.
 _Avoid_: aggregate, summary row, stats
 
 **Garden picture**:
-The Garden tab's small picture of an estate: each patch with its eight beds where the game puts them (the ring, see Bed), then the pots, every container coloured by its state (growing by stage, water soon, wilting, dying, ripe, empty, dead under a cross, never read), a dashed outline on a bed or pot with no watering recorded, a "?" on a pot whose clock rests on its seen-fine floor alone. The patch strip's successor.
+The Garden tab's small picture of an estate: each patch with its eight beds where the game puts them (the ring, see Bed), then the pots, every container drawn solid in its state colour (growing by stage, water soon, wilting, dying, ripe, empty, dead under a cross), a centered `~` inside when held by the clock alone (`X` on earth when seen dead, earth + `~` when dead by the clock), and a dashed outline only when neither a sowing nor a watering is recorded or when reading empty on the live map. Compact 2-3 line hovers keep stage on line 1; no hollow rings, no `?` overlays, no read-only count pills.
 _Avoid_: map, mini-map, heatmap, grid
 
 **Palette**:
-The one home of the plugin's colours, each named by the one thing it means under the colour map: growing (a green ramp by stage), water soon, wilting, dying, ripe, empty, dead (the earth of empty under a cross), onion (gold and its shine, the **Onion mark**), and the no-claim greys (unclaimed, unread, a water clock that is fine); plus plain and dim text and the structure greys of frames, rules and chips. A screen picks a meaning, never a value; what colour does not carry (not heard, provenance, status) goes to line style, glyphs and words.
+The one home of the plugin's colours, each named by the one thing it means under the colour map: growing (a green ramp by stage), water soon, wilting, dying, ripe, empty, dead (the earth of empty under a cross), onion (gold and its shine, the **Onion mark**), and the no-claim greys (unclaimed, unread, a water clock that is fine); plus plain and dim text and the structure greys of frames, rules and headers. A screen picks a meaning, never a value; what colour does not carry (not heard, provenance, by-the-clock status) goes to line style, glyphs (`~`, `X`, `*`) and words.
 _Avoid_: theme (ImGui's own style), colour scheme, color constants
 
 **Patch strip**:
-The one-cell-per-slot view of a patch, the same census spread out instead of summed. A cell is unclaimed, unknown, growing or ripe.
-_Avoid_: bed grid (the expanded table underneath), heatmap, mini-map
+_Retired in v0.5_: legacy estate-tab bed grid replaced by the **Garden picture**.
+_Avoid_: bed grid, heatmap, mini-map
 
 **Visit**:
-One trip to one estate, where the water, harvest, replant and pot care due there happen together; the unit the Garden tab is built around, one card per planted estate. Its deadline is the estate's water deadline.
+One trip to one estate, where the water, harvest, replant and pot care due there happen together; the unit the Garden tab is built around, one card per planted estate (plus the here card even when empty). Its deadline is the estate's water deadline, its ripe line shows the soonest group with `(+N later)` and all crops on unified hover.
 _Avoid_: trip, run (a chain's word), route, schedule
 
 **Here card**:
-The visit card of the estate the player stands at: first on the Garden tab, larger, and the one card that carries the verbs (Tend All and Replant ripe on it; a click on a patch or a container in its picture opens a small menu of what that state allows, closed by a press or a click elsewhere). Every other card carries Teleport.
+The visit card of the estate the player stands at: first on the Garden tab, larger, always shown when covered even if empty, and the one card that carries the verbs (Tend All and Replant ripe on it; a click on a patch opens its menu incl. Cycle, a click on a container opens its menu, empty containers open non-modal Plant, and container menus carry two-step Retire). Every other card carries Teleport, and every card carries Rename.
 _Avoid_: active card, current card, home card
+
+**Retire**:
+Hiding a container locally (`RetiredAt`, ledger v5, two-step confirm in container menus) from every visit card, garden picture, timeline lane, verdict, and arrival nudge while preserving its ledger record and history rows (Yields still counts its harvests). Local only - never travels on the wire; revives automatically on a sowing or living sighting, never on an empty read. Replaced retired Forget.
+_Avoid_: forget, abandon, delete, purge
 
 **Reads empty now**:
 A container the record holds planted that the live map where the player stands shows empty: empty, not confirmed (earth, dashed). No water or harvest claim; counted toward replant. The game wins on a content mismatch, and the next census read empties the record.
@@ -344,7 +344,7 @@ One visit's row in "the next six days" under the Garden tab's cards, in card ord
 _Avoid_: gantt, schedule, calendar, timeline strip (the mock's smaller version, not built)
 
 **Verdict**:
-The one sentence above the tabs: across every estate, the worst thing that wants a human and where. Thirst outranks ripeness; when nothing needs anyone it says so and names the next window.
+The one sentence above the tabs derived directly from the visit cards (`GardenBoard.Verdict`): across every estate, the worst thing that wants a human and where, naming beds and pots accurately and honoring pot thirst. Thirst outranks ripeness; when nothing needs anyone it says so and names the next window.
 _Avoid_: status line, summary, alert (there are no alert receipts, ever)
 
 **Pace**:
@@ -460,7 +460,7 @@ How far along a plant is, one to four as the map publishes it; four is ripe, and
 _Avoid_: growth phase, progress, level
 
 **Ripe**:
-Stage four: harvestable, the payoff signal, its own wire kind. A ripe plant cannot wilt or die; the game offers no tend verb at ripe, only harvest. A planting the plugin saw sown is also **ripe by the clock** an hour after its ripe time (the sowing plus its grow hours; the game updates plants about hourly) unless its clock said dead first, until a read shows it: drawn hollow, said "ripe by the clock", making no water claim. A read showing it still growing past that hour moves it to an hour after that read.
+Stage four: harvestable, the payoff signal, its own wire kind. A ripe plant cannot wilt or die; the game offers no tend verb at ripe, only harvest. A planting the plugin saw sown is also **ripe by the clock** an hour after its ripe time (the sowing plus its grow hours; the game updates plants about hourly) unless its clock said dead first, until a read shows it: solid blue with `~` inside, said "Ripe (by clock)" on hover, making no water claim. A growing read past that hour moves it to an hour after that read inside the 3-hour grace window (`StaleAnchorGrace`); past 3 hours it disproves the anchor and falls back to stage brackets.
 _Avoid_: mature, done, ready, grown
 
 **Wilt**:
@@ -472,12 +472,12 @@ Death: twenty-four hours of continuous wilt. Mature plants never wither. "Dying"
 _Avoid_: die, dead, expire (for the withering)
 
 **Dead**:
-A plant past saving, as the game reads it: the map publishes stage five, and the game's inspect line says "This crop is beyond hope." (receipted on four onion pots, 2026-11-10; a dead bed's stage is unreceipted and read the same way). Never ripe and never growing, it claims no water and counts as a container to clear and sow. The hover says the game's words and when the read was taken: "beyond hope (seen 7m ago)". A later read showing a living plant or an empty container replaces it, and a living one, whatever its crop, is a new planting: the record resets, the dead plant's sowing and watering leave with it.
-A planting the plugin saw sown is **dead by the clock** once its death time (where its water clock starts plus the crop's wither hours) passes, when that time comes before its ripe time: drawn hollow, said "dead by the clock since ...". A watering the plugin never heard makes it say so of a plant that is fine; a bed read alive past that time drops its water claim until a watering is recorded.
+A plant past saving, as the game reads it: the map publishes stage five, and the game's inspect line says "This crop is beyond hope." (receipted on four onion pots, 2026-11-10; a dead bed's stage is unreceipted and read the same way). Never ripe and never growing, it claims no water and counts as a container to clear and sow (`X` on earth). The hover says "Dead · clear to replant". A later read showing a living plant or an empty container replaces it, and a living one, whatever its crop, is a new planting: the record resets, the dead plant's sowing and watering leave with it.
+A planting the plugin saw sown is **dead by the clock** once its death time (where its water clock starts plus the crop's wither hours) passes, when that time comes before its ripe time: solid earth with `~` inside, said "Dead (by clock) · clear to replant" on hover. A watering the plugin never heard makes it say so of a plant that is fine; a bed read alive past that time drops its water claim until a watering is recorded.
 _Avoid_: withered (the event, see Wither), ripe (stage four only)
 
 **By the clock**:
-A state the plugin's clocks hold and no read has shown: ripe, wilting (a bed's wilting always, since beds publish no wilt), dying or dead. Drawn hollow (the state's colour as a ring, filled being what the game showed) and said "by the clock" in hovers, chips and the line above the tabs. One state at a time for a planting the plugin saw sown: growing, ripe (an hour after its ripe time, unless dead first), wilting (past its wilt time, not ripe, not dead), dead (its death time before its ripe time).
+A state the plugin's clocks hold and no read has shown: ripe, wilting (a bed's wilting always, since beds publish no wilt), dying or dead. Drawn as the solid state colour with a centered vector `~` inside (earth + `~` when dead by clock) and noted "(by clock)" in short hovers. One state at a time for a planting the plugin saw sown: growing, ripe (an hour after its ripe time, unless dead first), wilting (past its wilt time, not ripe, not dead), dead (its death time before its ripe time).
 _Avoid_: estimated (a ripe window's provenance word), guessed, predicted
 
 **Grow hours**:

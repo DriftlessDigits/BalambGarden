@@ -75,12 +75,11 @@ public class PotClockTests
         Assert.Equal(ContainerLook.Wilting, card.Thirst);
         Assert.Equal(new ContainerCount(Beds: 0, Pots: 4, Patch: null), card.FirstToWilt);
         Assert.Equal(new ContainerCount(Beds: 0, Pots: 4, Patch: null), card.Worst);
-        Assert.Equal(new ContainerCount(Beds: 0, Pots: 4, Patch: null), card.Water);
-        Assert.Equal(new ContainerCount(Beds: 0, Pots: 3, Patch: null), card.TendUnheard);
+        Assert.Equal(ContainerCount.None, card.MissingClock);   // sown pots have valid clocks (simplify ruling 2)
         Assert.Equal(0, card.PotsWilting);                               // the game never showed them: no note
         Assert.Equal(sowing.AddHours(48), PotCell(card, 126).DiesAt);
-        Assert.True(PotCell(card, 126).TendUnheard);
-        Assert.False(PotCell(card, 129).TendUnheard);
+        Assert.False(PotCell(card, 126).MissingClock);
+        Assert.False(PotCell(card, 129).MissingClock);
     }
 
     [Fact]
@@ -109,7 +108,7 @@ public class PotClockTests
 
         Assert.Equal(Now.AddHours(4), card.WaterBy);
         Assert.Equal(ContainerLook.WaterSoon, PotCell(card, 1).Look);
-        Assert.True(PotCell(card, 1).TendUnheard);
+        Assert.False(PotCell(card, 1).MissingClock);
     }
 
     [Fact]
@@ -122,7 +121,7 @@ public class PotClockTests
         Assert.Null(card.WaterBy);
         Assert.Equal(ContainerLook.Ripe, PotCell(card, 1).Look);
         Assert.Null(PotCell(card, 1).DiesAt);
-        Assert.False(PotCell(card, 1).TendUnheard);
+        Assert.False(PotCell(card, 1).MissingClock);
     }
 
     [Fact] // flowerpot flowers never wilt: no crop row, no hours (ruled 2026-11-10: "flowers in pots don't wilt, but seeds do")
@@ -135,8 +134,8 @@ public class PotClockTests
         var cell = PotCell(card, 1);
         Assert.Equal(ContainerLook.Growing, cell.Look);
         Assert.True(cell.NeverWilts);
-        Assert.False(cell.TendUnheard);
-        Assert.Equal(ContainerCount.None, card.TendUnheard);
+        Assert.False(cell.MissingClock);
+        Assert.Equal(ContainerCount.None, card.MissingClock);
     }
 
     [Fact] // in the room the live read decides the look; the clock never overrides it
@@ -199,13 +198,12 @@ public class PotClockTests
         Assert.Equal(seen, card.PotsWiltingSeenAt);
     }
 
-    [Fact] // a card with only pots gets a deadline, a water chip and a water bar
-    public void APotsOnlyCardHasADeadlineAChipAndABar()
+    [Fact] // a card with only pots gets a deadline and a water bar
+    public void APotsOnlyCardHasADeadlineAndABar()
     {
         var card = OneCard([Seed.Plant(Pot(Room, 1), Now.AddHours(-20), Krakka, stage: 1)]);
 
         Assert.Equal(Now.AddHours(4), card.WaterBy);
-        Assert.Equal(new ContainerCount(Beds: 0, Pots: 1, Patch: null), card.Water);
         Assert.Equal(Now.AddHours(-20), card.Lane.WaterFrom);
         Assert.True(card.Lane.FromSowing);
         Assert.Equal(ContainerLook.WaterSoon, card.Thirst);
@@ -228,8 +226,7 @@ public class PotClockTests
         Assert.Equal(new ContainerCount(Beds: 1, Pots: 0, Patch: 1), card.FirstToWilt);
         Assert.Equal(new ContainerCount(Beds: 1, Pots: 0, Patch: 1), card.Worst);
         Assert.Equal(ContainerLook.Dying, card.Thirst);
-        Assert.Equal(new ContainerCount(Beds: 1, Pots: 2, Patch: 1), card.Water);   // the cut is now + 24h: the fig is out
-        Assert.Equal(new ContainerCount(Beds: 1, Pots: 2, Patch: 0), card.TendUnheard);
+        Assert.Equal(ContainerCount.None, card.MissingClock);
         Assert.False(card.Lane.FromSowing);                                           // the dying bed was watered
         Assert.Equal(Now.AddHours(-40), card.Lane.WaterFrom);
     }

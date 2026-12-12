@@ -261,8 +261,8 @@ internal static unsafe partial class PlantFlow
     }
 
     /// <summary>
-    /// One sampling pass. Called from <see cref="Game.CensusPump.Tick"/> ABOVE its
-    /// 2-second self-throttle: the dialogs this watches open and close inside a couple
+    /// One sampling pass. Called from <see cref="Plugin"/> on the framework tick ABOVE
+    /// the census 2-second self-throttle: the dialogs this watches open and close inside a couple
     /// of seconds, and a 2s sampler would miss whole addons. Frame-rate sampling is safe
     /// here because the per-addon shape hash below decides what actually reaches the log.
     /// </summary>

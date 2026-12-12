@@ -59,6 +59,12 @@ public sealed class ClockWiltSource : IWiltSource
     public static DateTimeOffset? RecordedStart(ClaimedBed bed)
         => PastWilting(bed) ? null : bed.LastTended ?? bed.PlantedAt;
 
+    /// <summary>Crop-aware overload that drops a sowing anchor disproved by a late growing look,
+    /// keeping real watering receipts while refusing to start a water clock off a stale sowing.</summary>
+    public static DateTimeOffset? RecordedStart(ClaimedBed bed, Crop crop)
+        => PastWilting(bed) ? null
+            : bed.LastTended ?? (StageModel.AnchorDisproved(bed, crop.GrowHours) ? null : bed.PlantedAt);
+
     /// <summary>The floor a pot seen fine puts under its clock (rethink slice 21, spec ruling 23): a
     /// growing pot the room showed not wilting at T was watered after T minus its wilt hours, or it
     /// would have been wilting. A bound, never a receipt. Pots only (beds show no wilt in any game
@@ -71,7 +77,7 @@ public sealed class ClockWiltSource : IWiltSource
 
     /// <summary>Where the wilt clock starts: the later of the recorded start and the seen-fine floor.</summary>
     public static DateTimeOffset? ClockStart(ClaimedBed bed, Crop crop)
-        => (RecordedStart(bed), SeenFineFloor(bed, crop)) switch
+        => (RecordedStart(bed, crop), SeenFineFloor(bed, crop)) switch
         {
             ({ } recorded, { } floor) => floor > recorded ? floor : recorded,
             (var recorded, var floor) => recorded ?? floor,
@@ -82,7 +88,7 @@ public sealed class ClockWiltSource : IWiltSource
     /// itself, and the board draws it "water soon" with a "?", never wilting (ruled 2026-11-10 at
     /// the plan call).</summary>
     public static bool RestsOnSeenFineFloor(ClaimedBed bed, Crop crop)
-        => SeenFineFloor(bed, crop) is { } floor && (RecordedStart(bed) is not { } recorded || floor > recorded);
+        => SeenFineFloor(bed, crop) is { } floor && (RecordedStart(bed, crop) is not { } recorded || floor > recorded);
 
     /// <summary>The water deadline: when this bed or pot reaches its crop's wilt hours if nobody
     /// waters it. Null wherever <see cref="ClockStart"/> is.</summary>

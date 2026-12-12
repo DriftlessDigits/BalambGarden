@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using BalambGarden.Engine.Census;
@@ -18,12 +19,131 @@ namespace BalambGarden.Chains;
 /// <para>The rules for what a button offers live here too. The sweep lists
 /// (<see cref="SweepBeds"/>, <see cref="WaterablePots"/>): a button reads one to say what it
 /// will claim, and the press acts on exactly that list, so the label and the run can never
-/// disagree. The Replant ripe gates (<see cref="AnyRipeInPatch"/>,
-/// <see cref="AnyRipePotInReach"/>): whether the button exists at all, from the ledger's last
-/// reading; the press re-reads the map before it plans.</para>
+/// disagree. The Replant ripe gates (<see cref="AnyRipeOnCard"/>,
+/// <see cref="AnyRipePotOnCardInReach"/>): whether the button exists at all, from the board's
+/// belief; the press re-reads the map before it plans.</para>
 /// </summary>
 internal sealed class GardenVerbs(Plugin plugin)
 {
+    internal const string NotCoveredRefusal = "Balamb doesn't act here - not on your teleport list";
+
+    // ------------------------------------------------------------------ view, pre-flight, and storage helpers
+
+    internal static string? PotPlantPreflightError(
+        bool coveredHere, PotObject pot, bool hasPot, bool cyclePot, uint soilItemId, uint seedItemId)
+    {
+        if (!coveredHere)
+            return NotCoveredRefusal;
+        if (!hasPot)
+            return "walk closer";
+        if (!pot.InReach)
+            return $"{pot.Distance:F1}y away - walk closer";
+        if (cyclePot && BagInventory.FreeSlots() < 1)
+            return "need 1 free bag slot for yield, have 0";
+        if (soilItemId != 0 && BagInventory.Count(soilItemId) < 1)
+            return $"need 1x {PlantFlow.ItemName(soilItemId)}, have 0";
+        if (seedItemId != 0 && BagInventory.Count(seedItemId) < 1)
+            return $"need 1x {Plugin.Tables.CropBySeedId(seedItemId)?.SeedName ?? PlantFlow.ItemName(seedItemId)}, have 0";
+        return null;
+    }
+
+    internal static List<(uint ItemId, string Name, int Count)> PotSoilsInBag()
+        => BagInventory.SoilsInBag();
+
+    internal static List<(uint ItemId, string Name, int Count)> BedSoilsInBag(uint selectedSoilId)
+        => Plugin.Tables.Soils
+            .Select(s => (s.ItemId, s.Name, Count: BagInventory.Count(s.ItemId)))
+            .Where(s => s.Count > 0 || s.ItemId == selectedSoilId)
+            .ToList();
+
+    internal static List<(uint ItemId, string Name, int Count)> PlantSeedsInBag(bool includeExtraSeeds, uint selectedSeedId)
+    {
+        var list = Plugin.Tables.Crops
+            .OrderBy(c => c.SeedName)
+            .Select(c => (ItemId: c.SeedId, Name: c.SeedName, Count: BagInventory.Count(c.SeedId)))
+            .Where(s => s.Count > 0 || s.ItemId == selectedSeedId)
+            .ToList();
+        if (includeExtraSeeds)
+            list.AddRange(BagInventory.ExtraSeedsInBag());
+        return list;
+    }
+
+    internal static string SoilChoiceLabel(uint soilItemId, string manualOption)
+    {
+        if (soilItemId == 0)
+            return manualOption;
+        var chosenName = Plugin.Tables.SoilByItemId(soilItemId)?.Name ?? PlantFlow.ItemName(soilItemId);
+        return $"{(chosenName.Length > 0 ? chosenName : $"soil {soilItemId}")} ({BagInventory.Count(soilItemId)} in bag)";
+    }
+
+    internal static string SeedChoiceLabel(uint seedItemId, string manualOption, bool includeBagCount = true)
+    {
+        if (seedItemId == 0)
+            return manualOption;
+        var chosenName = Plugin.Tables.CropBySeedId(seedItemId)?.SeedName ?? PlantFlow.ItemName(seedItemId);
+        var label = chosenName.Length > 0 ? chosenName : $"seed {seedItemId}";
+        return includeBagCount ? $"{label} ({BagInventory.Count(seedItemId)} in bag)" : label;
+    }
+
+    internal static string CycleSoilChoiceLabel(uint soilItemId)
+        => Plugin.Tables.SoilByItemId(soilItemId)?.Name ?? "(none chosen)";
+
+    internal static List<(uint ItemId, string Name, int Count)> CycleSoilsInBag(uint selectedSoilId)
+        => BedSoilsInBag(selectedSoilId);
+
+    internal static string CycleSeedChoiceLabel(uint seedItemId)
+        => SeedChoiceLabel(seedItemId, "(leave empty)");
+
+    internal static List<(uint ItemId, string Name, int Count)> CycleSeedsInBag(uint selectedSeedId)
+        => PlantSeedsInBag(includeExtraSeeds: false, selectedSeedId);
+
+    internal static void RetireContainer(ClaimedBed record)
+    {
+        Plugin.Garden.Census.Retire(record, DateTimeOffset.UtcNow);
+        Plugin.Garden.Save();
+    }
+
+    internal static void RenameEstate(EstateKey key, string raw)
+    {
+        var trimmed = raw.Trim();
+        var record = Plugin.Garden.Ledger.Estates.FirstOrDefault(e => e.Key == key);
+        if (record is null)
+            Plugin.Garden.Ledger.Estates.Add(new EstateRecord { Key = key, Nickname = trimmed });
+        else
+            record.Nickname = trimmed;
+        Plugin.Garden.Save();
+    }
+
+    internal static List<ClaimedBed> RecordsAt(EstateKey estate)
+        => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == estate && !b.IsRetired).ToList();
+
+    internal static HashSet<int> RetiredPotKeysAt(EstateKey estate)
+        => Plugin.Garden.Census.LedgerBeds
+            .Where(b => b.Estate == estate && b.IsPot && b.IsRetired)
+            .Select(b => b.MapKey)
+            .ToHashSet();
+
+    internal static IReadOnlyList<int> PlannableSlots(EstateKey estate, int ordinal, PatchGroup? patch)
+    {
+        var slots = new SortedSet<int>();
+        if (patch is not null)
+        {
+            foreach (var bed in patch.Beds)
+                slots.Add(bed.Gimmick.BedIndex);
+        }
+        foreach (var bed in Plugin.Garden.Census.LedgerBeds)
+        {
+            if (bed.Estate == estate && !bed.IsPot && bed.PatchOrdinal == ordinal && !bed.IsRetired)
+                slots.Add(bed.BedSlot);
+        }
+        if (slots.Count == 0)
+        {
+            for (var s = 0; s < GardenBoard.PatchSlots; s++)
+                slots.Add(s);
+        }
+        return slots.ToList();
+    }
+
     // ------------------------------------------------------------------ beds
 
     /// <summary>The beds of this patch a SWEEP should visit - <see cref="TendSweep"/> against
@@ -33,11 +153,11 @@ internal sealed class GardenVerbs(Plugin plugin)
     /// the game's own menu keeps the last word exactly as before the filter existed. A bed the
     /// game will not let us target is left out too (2026-11-07): interacting with it opens no
     /// dialogue, and the sweep would stall on it instead of moving on.</summary>
-    internal static List<BedObject> SweepBeds(EstateKey estate, PatchGroup patch)
+    internal List<BedObject> SweepBeds(EstateKey estate, PatchGroup patch)
     {
         IReadOnlyList<BedReading>? readings =
             Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } key
-            && CensusPump.LastOutdoor.TryGetValue(key, out var read) ? read : null;
+            && plugin.ArrivalMapWatcher.LastOutdoor.TryGetValue(key, out var read) ? read : null;
 
         return patch.Beds.Where(b =>
         {
@@ -62,14 +182,6 @@ internal sealed class GardenVerbs(Plugin plugin)
         plugin.TendChain.TendOne(bed);
         plugin.Launched(plugin.TendChain);
     }
-
-    /// <summary>Whether Replant ripe exists for this patch: the ledger last saw a bed in it
-    /// ripe. The press itself re-reads the map first (<see cref="ReplantPatch"/>), so this only
-    /// decides whether the button is offered.</summary>
-    internal static bool AnyRipeInPatch(EstateKey estate, int patchOrdinal)
-        => Plugin.Garden.Census.LedgerBeds.Any(b =>
-            b.Estate == estate && !b.IsPot && b.PatchOrdinal == patchOrdinal
-            && b.Latest?.Stage == 4);
 
     /// <summary>The patch twin of the pot sweep, one press: same-as-harvested plan off
     /// the ledger, ripe-or-empty beds only (a bed mid-growth is left out, exactly as the
@@ -96,6 +208,15 @@ internal sealed class GardenVerbs(Plugin plugin)
         return null;
     }
 
+    /// <summary>Sow one empty bed from the Plant pop-up. Returns the refusal, or null when the run started.</summary>
+    internal string? PlantBed(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        if (plugin.CycleChain.PlantOne(patch, slot, soilItemId, seedItemId) is { } refusal)
+            return refusal;
+        plugin.Launched(plugin.CycleChain);
+        return null;
+    }
+
     /// <summary>Whether the here card offers a patch's Replant ripe: the board shows something in
     /// it ripe, seen or by the clock (the press reads the map first and the game has the last word).</summary>
     internal static bool AnyRipeOnCard(VisitCard card, int patchOrdinal)
@@ -109,7 +230,7 @@ internal sealed class GardenVerbs(Plugin plugin)
     private string? Replant(EstateKey estate, PatchGroup patch, int? onlySlot)
     {
         // The freshest possible read: ripeness decides which beds are in, same as pots.
-        CensusPump.SightNow();
+        plugin.ArrivalMapWatcher.SightNow();
 
         var plan = ReplantPlan.DefaultFor(estate, patch.Ordinal);
         if (onlySlot is { } only)
@@ -118,7 +239,7 @@ internal sealed class GardenVerbs(Plugin plugin)
                 plan.Seeds.Remove(slot);
         }
         if (Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } mapKey
-            && CensusPump.LastOutdoor.TryGetValue(mapKey, out var readings))
+            && plugin.ArrivalMapWatcher.LastOutdoor.TryGetValue(mapKey, out var readings))
         {
             foreach (var slot in plan.Seeds.Keys.ToList())
             {
@@ -129,10 +250,7 @@ internal sealed class GardenVerbs(Plugin plugin)
 
         // DefaultFor pre-fills FIRST topsoil found - right for a panel a human confirms,
         // not for a press nobody reviews. The one-press path holds the stricter rule.
-        var soils = Plugin.Tables.Soils
-            .Select(s => (s.ItemId, s.Name, Count: BagInventory.Count(s.ItemId)))
-            .Where(s => s.Count > 0)
-            .ToList();
+        var soils = BedSoilsInBag(0);
         if (soils.Count == 0)
             return "no topsoil in bags - nothing to replant with";
 
@@ -141,7 +259,7 @@ internal sealed class GardenVerbs(Plugin plugin)
                 + string.Join(", ", soils.Select(s => s.Name)) + ") - use Cycle... to pick one";
 
         plan.SoilItemId = soils[0].ItemId;
-        if (CycleChain.PreflightError(patch, plan) is { } refusal)
+        if (plugin.CycleChain.PreflightError(patch, plan) is { } refusal)
             return refusal;
 
         plugin.CycleChain.Run(patch, plan);
@@ -164,10 +282,10 @@ internal sealed class GardenVerbs(Plugin plugin)
     /// cosmos). A dead plant (stage 5, "beyond hope") drinks nothing either, so the list is the
     /// stages below ripe (rethink slice 23). An unkeyed pot stays a per-row press - with no map key
     /// there is nothing honest to claim the water against, and a sweep should not queue guesses.</summary>
-    internal static List<PotObject> WaterablePots(List<PotObject> pots)
+    internal List<PotObject> WaterablePots(List<PotObject> pots)
         => pots
             .Where(p => p.InReach && p.MapKey is { } key
-                && CensusPump.LastIndoor.TryGetValue(key, out var reading)
+                && plugin.ArrivalMapWatcher.LastIndoor.TryGetValue(key, out var reading)
                 && reading.Occupied && reading.Stage < PotWiltRule.RipeStage)
             .ToList();
 
@@ -206,14 +324,6 @@ internal sealed class GardenVerbs(Plugin plugin)
         plugin.Launched(plugin.PotChain);
     }
 
-    /// <summary>Whether Replant ripe exists for the pots: some recorded pot the ledger last saw
-    /// ripe is in reach. The press itself re-reads the map first (<see cref="ReplantPots"/>), so
-    /// this only decides whether the button is offered.</summary>
-    internal static bool AnyRipePotInReach(List<ClaimedBed> records, List<PotObject> pots)
-        => records.Any(r =>
-            r.IsPot && r.Latest?.Stage == 4
-            && pots.FindIndex(p => p.MapKey == r.MapKey && p.InReach) >= 0);
-
     /// <summary>Replant ripe, the pots: harvest + replant every ripe pot with what it already
     /// grows, one press. Returns the refusal (or the first skip when nothing could be planned),
     /// or null when the run started.</summary>
@@ -221,7 +331,7 @@ internal sealed class GardenVerbs(Plugin plugin)
     {
         // The freshest possible read: ripeness decides who is in the sweep, and a stale
         // stage would build the wrong queue (same rule as the patch cycle).
-        CensusPump.SightNow();
+        plugin.ArrivalMapWatcher.SightNow();
 
         var pots = ObjectSensor.AllPots();
         var candidates = records

@@ -53,22 +53,19 @@ public class DeadPlantTests
         Assert.Null(cell.Ripe);                        // no ripe window
         Assert.Null(cell.WaterBy);                     // no water claim
         Assert.Null(cell.DiesAt);
-        Assert.False(cell.TendUnheard);                // no "no watering recorded" for a dead plant
+        Assert.False(cell.MissingClock);                // no missing-clock warning for a dead plant
         Assert.False(cell.WiltShown);
 
         Assert.Equal(0, card.RipeNow);
-        Assert.Equal(0, card.Harvest);
         Assert.Empty(card.Ripe);
         Assert.DoesNotContain(card.Lane.Marks, m => m.Kind == LaneMarkKind.RipeNow);
         Assert.Empty(card.Lane.Marks);
         Assert.Null(card.WaterBy);
         Assert.Null(card.Lane.WaterFrom);
-        Assert.Equal(ContainerCount.None, card.Water);
-        Assert.Equal(ContainerCount.None, card.TendUnheard);
+        Assert.Equal(ContainerCount.None, card.MissingClock);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
 
         Assert.Equal(new ContainerCount(Beds: 0, Pots: 4, Patch: null), card.Dead);
-        Assert.Equal(4, card.Replant);                 // dead counts with the empty: clear and sow
     }
 
     [Fact] // slice 20's pot clock: a dead pot never claims water, however old its sowing
@@ -79,7 +76,6 @@ public class DeadPlantTests
 
         Assert.Equal(Now.AddHours(14), card.WaterBy);  // the living pot's deadline alone
         Assert.Equal(new ContainerCount(Beds: 0, Pots: 1, Patch: null), card.FirstToWilt);
-        Assert.Equal(new ContainerCount(Beds: 0, Pots: 1, Patch: null), card.Water);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
     }
 
@@ -88,7 +84,6 @@ public class DeadPlantTests
     {
         var card = OneCard([DeadPot(126)]);
 
-        Assert.Equal(1, card.Replant);
         Assert.Equal(new ContainerCount(Beds: 0, Pots: 1, Patch: null), card.Dead);
     }
 
@@ -130,7 +125,6 @@ public class DeadPlantTests
 
         Assert.Equal(ContainerLook.Empty, PotCell(card, 126).Look);
         Assert.Equal(ContainerCount.None, card.Dead);
-        Assert.Equal(1, card.Replant);
     }
 
     [Fact] // stage 4 is still ripe
@@ -143,7 +137,6 @@ public class DeadPlantTests
         Assert.Equal(ContainerLook.Ripe, PotCell(card, 126).Look);
         Assert.Equal(1, card.RipeNow);
         Assert.Equal(ContainerCount.None, card.Dead);
-        Assert.Equal(0, card.Replant);
     }
 
     [Fact] // beds share the rule (a dead bed's stage is unreceipted; the first one seen confirms or reopens it)
@@ -155,7 +148,6 @@ public class DeadPlantTests
 
         Assert.Equal(ContainerLook.Dead, card.Patches.Single().Cells[2].Look);
         Assert.Equal(new ContainerCount(Beds: 1, Pots: 0, Patch: 0), card.Dead);
-        Assert.Equal(0, card.Harvest);
         Assert.Null(card.WaterBy);
     }
 }

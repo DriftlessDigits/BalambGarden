@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using BalambGarden.Engine.Census;
+using BalambGarden.Engine.Domain;
 using BalambGarden.Engine.Sensing;
 using BalambGarden.Engine.Sync;
 using Dalamud.Game.Chat;
@@ -23,7 +24,7 @@ namespace BalambGarden.Game;
 /// the receipt it writes is the product.</para>
 ///
 /// <para>TWO BRANCHES, DECIDED BY THE PENDING DESK. A recognised line first asks
-/// <see cref="CensusPump.TryCloseChain"/> whether an act of ours is waiting on it. If one is,
+/// <see cref="PendingReceiptDesk.TryCloseChain"/> whether an act of ours is waiting on it. If one is,
 /// the line is that act's confirmation and we are DONE here - the chain already delivered the
 /// census when it acted, so the desk only has the history left to append, under the honest
 /// source word. If nothing is waiting AND no chain is driving, the line is a HUMAN's own hands,
@@ -59,22 +60,50 @@ namespace BalambGarden.Game;
 /// <para>Never guess. A receipt we are not sure of is worse than no receipt: it becomes local
 /// history, then it becomes a wire fact under an id nobody can retract.</para>
 /// </summary>
-internal static unsafe class ChatReceipts
+internal sealed unsafe class ChatReceipts : IDisposable
 {
-    /// <summary>The most recent crop name chat resolved to a real species, and when. Session
-    /// state only - it is evidence about the last few seconds, never anything to persist.</summary>
-    private static ushort inspectedSpecies;
-    private static DateTimeOffset? inspectedAt;
+    private readonly GardenService garden;
+    private readonly DomainTables tables;
+    private readonly ArrivalMapWatcher mapWatcher;
+    private readonly PendingReceiptDesk receiptDesk;
+    private readonly SettleBuffer settleBuffer;
+    private readonly Func<bool> anyChainDriving;
+    private bool started;
 
-    internal static void Start()
+    internal ChatReceipts(
+        GardenService garden,
+        DomainTables tables,
+        ArrivalMapWatcher mapWatcher,
+        PendingReceiptDesk receiptDesk,
+        SettleBuffer settleBuffer,
+        Func<bool> anyChainDriving)
     {
+        this.garden = garden;
+        this.tables = tables;
+        this.mapWatcher = mapWatcher;
+        this.receiptDesk = receiptDesk;
+        this.settleBuffer = settleBuffer;
+        this.anyChainDriving = anyChainDriving;
+    }
+
+    internal void Start()
+    {
+        if (started)
+            return;
+        started = true;
         Svc.Chat.ChatMessage += OnChatMessage;
         Plugin.Log.Information("[ChatReceipts] watching for gardening receipts");
     }
 
-    internal static void Stop() => Svc.Chat.ChatMessage -= OnChatMessage;
+    public void Dispose()
+    {
+        if (!started)
+            return;
+        started = false;
+        Svc.Chat.ChatMessage -= OnChatMessage;
+    }
 
-    private static void OnChatMessage(IHandleableChatMessage message)
+    private void OnChatMessage(IHandleableChatMessage message)
     {
         try
         {
@@ -85,13 +114,10 @@ internal static unsafe class ChatReceipts
             if (verdict == ChatVerdict.None)
                 verdict = ChatLine.ClassifyObtain(logKind, fromLocalPlayer, text);
 
-            // Whatever the words, a success-shaped own-hand line at a bed or pot means the
-            // room may have changed: it is read again a few seconds on (rethink slice 25).
-            if (ChatLine.IsOwnSuccessShape(logKind, fromLocalPlayer))
-                NoteGardenLine(verdict, text);
-
             if (verdict == ChatVerdict.None)
             {
+                if (ChatLine.IsOwnSuccessShape(logKind, fromLocalPlayer))
+                    NoteGardenLine(verdict, text);
                 RememberCropName(logKind, message.SourceKind, text);
                 NoteUnmatched(logKind, fromLocalPlayer, text);
                 return;
@@ -117,7 +143,7 @@ internal static unsafe class ChatReceipts
             // unreachable by hand.
             if (verdict == ChatVerdict.HarvestObtain && SeedLineOf(message, text) is { } seed)
             {
-                if (CensusPump.OfferSeed(seed.Item, seed.Qty))
+                if (settleBuffer.OfferSeed(seed.Item, seed.Qty))
                     return;
                 // Nothing listening. A seed item that is ALSO a crop (garlic) may be a harvest of
                 // its own and goes on down the harvest path; a plain seed bag stops here, loud.
@@ -138,7 +164,7 @@ internal static unsafe class ChatReceipts
             // the chain already knows exactly which bed it acted on, so running the
             // previous-target ladder against a chain's own line could only ever produce a
             // second, weaker answer to a question already settled.
-            if (CensusPump.TryCloseChain(verdict, itemSpecies, yield, lineBed))
+            if (receiptDesk.TryCloseChain(verdict, itemSpecies, yield, lineBed))
                 return;
 
             // RULING 5 (2026-08-23): the manual branch never runs while a chain is driving. One
@@ -147,7 +173,7 @@ internal static unsafe class ChatReceipts
             // entry to the act already on the desk (the 17:28 field lap's double receipt). No
             // pending matched it, so there is nothing left to close either: it is logged, so the
             // mismatch can be read later, and dropped.
-            if (Plugin.AnyChainDriving)
+            if (anyChainDriving())
             {
                 Plugin.Log.Information(
                     $"[ChatReceipts] {verdict} line while a chain is driving and no pending "
@@ -180,7 +206,7 @@ internal static unsafe class ChatReceipts
     /// records itself the first time it is heard (the same kind of shipped instrument as
     /// <c>NoteUnmatched</c>). The pump decides whether it arms (never while a chain drives, never
     /// off covered ground); nothing is logged when it does not.</summary>
-    private static void NoteGardenLine(ChatVerdict verdict, string text)
+    private void NoteGardenLine(ChatVerdict verdict, string text)
     {
         var previous = Svc.Targets.PreviousTarget;
         var at = BedOf(previous) is { } bed ? $"patch {bed.PatchOrdinal + 1} bed {bed.BedIndex + 1}"
@@ -189,7 +215,7 @@ internal static unsafe class ChatReceipts
         if (at is null)
             return;
 
-        if (!CensusPump.NoteGardenLine())
+        if (!mapWatcher.NoteGardenLine())
             return;
         if (verdict != ChatVerdict.None)
             Plugin.Log.Debug($"[ChatReceipts] {verdict} line at {at} - the room is read again");
@@ -209,18 +235,17 @@ internal static unsafe class ChatReceipts
     /// reported "no crop-name line" on a tend the capture said prints one - the whole
     /// TextValue never resolves, so the instrument sat inert). The name is the first
     /// line; whatever the game says after it is not the name's problem.</para></summary>
-    private static void RememberCropName(int logKind, XivChatRelationKind sourceKind, string text)
+    private void RememberCropName(int logKind, XivChatRelationKind sourceKind, string text)
     {
         if (!ChatLine.IsInspectLine(logKind, sourceKind == XivChatRelationKind.None))
             return;
 
         var cut = text.IndexOf('\n');
         var name = (cut >= 0 ? text[..cut] : text).Trim();
-        if (Plugin.Tables.SpeciesIndexByName(name) is not { } species || species == 0)
+        if (tables.SpeciesIndexByName(name) is not { } species || species == 0)
             return;
 
-        inspectedSpecies = species;
-        inspectedAt = DateTimeOffset.UtcNow;
+        receiptDesk.RememberInspectedCrop(species, DateTimeOffset.UtcNow);
     }
 
     /// <summary>The self-capture instrument: an unrecognised line wearing the success shape,
@@ -232,7 +257,7 @@ internal static unsafe class ChatReceipts
     /// other system notice ("You spent 303 gil." is SystemMessage from the local player too),
     /// so logging all of it would be a firehose nobody reads. Inside the window it is a
     /// shortlist of a line or two.</para></summary>
-    private static void NoteUnmatched(int logKind, bool fromLocalPlayer, string text)
+    private void NoteUnmatched(int logKind, bool fromLocalPlayer, string text)
     {
         // BOTH success shapes, by the 2026-08-26 lesson: the harvest close rode LootNotice/62
         // and this instrument's 57-only aperture made it structurally deaf to the one line it
@@ -242,7 +267,7 @@ internal static unsafe class ChatReceipts
             return;
         if (!fromLocalPlayer)
             return;
-        if (CensusPump.OpenPendingKind is not { } kind)
+        if (receiptDesk.OpenPendingKind is not { } kind)
             return;
 
         Plugin.Log.Information(
@@ -256,7 +281,7 @@ internal static unsafe class ChatReceipts
     /// the ItemPayload's species and the last map read of the previous-target's container. A
     /// non-garden previous-target is ordinary gameplay here, not a finding - it goes at debug,
     /// where the fertilize branch's equivalent warns.</summary>
-    private static void OnManualHarvest(IGameObject? previous, ushort itemSpecies, SyncYield? yield)
+    private void OnManualHarvest(IGameObject? previous, ushort itemSpecies, SyncYield? yield)
     {
         bool isPot;
         int potKey = -1;
@@ -275,7 +300,7 @@ internal static unsafe class ChatReceipts
         {
             isPot = true;
             potKey = key;
-            containerSpecies = CensusPump.LastIndoor.TryGetValue(key, out var pot)
+            containerSpecies = mapWatcher.LastIndoor.TryGetValue(key, out var pot)
                 ? pot.SpeciesIndex : (ushort)0;
         }
         else
@@ -285,7 +310,7 @@ internal static unsafe class ChatReceipts
             return;
         }
 
-        var (proceed, reason) = HarvestCorroboration.Check(itemSpecies, containerSpecies);
+        var (proceed, reason) = receiptDesk.CheckHarvestCorroboration(itemSpecies, containerSpecies);
         if (!proceed)
         {
             // Every refusal at a garden target is LOUD, at least for the shakedown (ruled
@@ -296,11 +321,13 @@ internal static unsafe class ChatReceipts
             // 08-23). Quiet the absence pair back down once the gate is field-proven. The
             // no-garden-target case above stays debug - that one is every loot roll in the game.
             Plugin.Log.Warning($"[ChatReceipts] manual harvest refused (fail closed): {reason}");
+            if (itemSpecies == 0)
+                NoteGardenLine(ChatVerdict.HarvestObtain, "flower obtain");
             return;
         }
 
         Plugin.Log.Information($"[ChatReceipts] manual harvest corroboration: {reason}");
-        CensusPump.OnChatReceipt(
+        receiptDesk.OnChatReceipt(
             SyncKind.Harvest, isPot, potKey, patchOrdinal, bedSlot, patchId,
             knownSpecies: itemSpecies, yields: yield is { } y ? [y] : null);
     }
@@ -323,15 +350,15 @@ internal static unsafe class ChatReceipts
 
     /// <summary>The obtain line as a seed bag: the payload's item is a seed in the crop table.
     /// Null for anything else (crops, loot, venture yields).</summary>
-    private static SyncYield? SeedLineOf(IHandleableChatMessage message, string text)
-        => YieldOf(message, text) is { } y && Plugin.Tables.CropBySeedId(y.Item) is not null ? y : null;
+    private SyncYield? SeedLineOf(IHandleableChatMessage message, string text)
+        => YieldOf(message, text) is { } y && tables.CropBySeedId(y.Item) is not null ? y : null;
 
     /// <summary>The species the obtained item resolves to, 0 when it resolves to none. The
     /// id rides the line's ItemPayload (capture 2026-08-26); the name comes off the game's own
     /// Item sheet; the join is the same one the Talk path uses, so its pigment stripping and
     /// receipted aliases apply here too. A flower's bouquet is an item that is not a species,
     /// and it resolves - honestly - to nothing.</summary>
-    private static ushort ItemSpeciesOf(IHandleableChatMessage message)
+    private ushort ItemSpeciesOf(IHandleableChatMessage message)
     {
         var payload = message.Message.Payloads
             .OfType<Dalamud.Game.Text.SeStringHandling.Payloads.ItemPayload>()
@@ -343,10 +370,10 @@ internal static unsafe class ChatReceipts
         if (name.Length == 0)
             return 0;
 
-        return Plugin.Tables.SpeciesIndexByName(name) ?? 0;
+        return tables.SpeciesIndexByName(name) ?? 0;
     }
 
-    private static void OnBed(ChatVerdict verdict, IGameObject? previous)
+    private void OnBed(ChatVerdict verdict, IGameObject? previous)
     {
         if (BedOf(previous) is not { } bed)
         {
@@ -358,8 +385,7 @@ internal static unsafe class ChatReceipts
         // Read BEFORE the receipt, because the receipt's own SightNow refreshes the map: the
         // question is what was growing there at line time, not afterward.
         var known = KnownBedSpecies(bed.PatchOrdinal, bed.BedIndex);
-        var (proceed, reason) = FertilizeCorroboration.Check(
-            inspectedSpecies, inspectedAt, known, DateTimeOffset.UtcNow);
+        var (proceed, reason) = receiptDesk.CheckBedCorroboration(known, DateTimeOffset.UtcNow);
         if (!proceed)
         {
             Plugin.Log.Warning(
@@ -369,7 +395,7 @@ internal static unsafe class ChatReceipts
         }
 
         Plugin.Log.Information($"[ChatReceipts] bed corroboration: {reason}");
-        CensusPump.OnChatReceipt(
+        receiptDesk.OnChatReceipt(
             ChatLine.KindOf(verdict), isPot: false, potKey: -1,
             patchOrdinal: bed.PatchOrdinal, bedSlot: bed.BedIndex, patchId: bed.PatchId);
     }
@@ -378,8 +404,8 @@ internal static unsafe class ChatReceipts
     /// name the bed, and the previous-target must be that same bed. They disagree -> nothing
     /// (fail closed, loud). No species corroboration here, unlike the other bed verbs: the bed
     /// was empty a moment ago, so there is no crop name to agree with - the map names the seed
-    /// after the line (<see cref="CensusPump.OnSowLine"/>).</summary>
-    private static void OnBedSow(IGameObject? previous, (int PatchOrdinal, int BedSlot) named)
+    /// after the line (<see cref="SettleBuffer.OnSowLine"/>).</summary>
+    private void OnBedSow(IGameObject? previous, (int PatchOrdinal, int BedSlot) named)
     {
         if (BedOf(previous) is not { } bed)
         {
@@ -398,10 +424,10 @@ internal static unsafe class ChatReceipts
 
         Plugin.Log.Information(
             $"[ChatReceipts] bed sow: line and previous-target agree on patch {bed.PatchOrdinal + 1} bed {bed.BedIndex + 1}");
-        CensusPump.OnSowLine(bed.PatchOrdinal, bed.BedIndex, bed.PatchId);
+        settleBuffer.OnSowLine(bed.PatchOrdinal, bed.BedIndex, bed.PatchId);
     }
 
-    private static void OnPot(ChatVerdict verdict, IGameObject? previous)
+    private void OnPot(ChatVerdict verdict, IGameObject? previous)
     {
         if (PotKeyOf(previous) is not { } key)
         {
@@ -410,7 +436,7 @@ internal static unsafe class ChatReceipts
             return;
         }
 
-        CensusPump.OnChatReceipt(
+        receiptDesk.OnChatReceipt(
             ChatLine.KindOf(verdict), isPot: true, potKey: key,
             patchOrdinal: 0, bedSlot: 0, patchId: 0);
     }
@@ -448,13 +474,13 @@ internal static unsafe class ChatReceipts
     /// <summary>What the last map read says grows in this bed, or 0 when we cannot know -
     /// no estate underfoot, an unbound patch, a slot the read did not cover. 0 means UNKNOWN
     /// and is never a species; the corroboration rule reads it that way.</summary>
-    private static ushort KnownBedSpecies(int patchOrdinal, int bedSlot)
+    private ushort KnownBedSpecies(int patchOrdinal, int bedSlot)
     {
         if (EstateSensor.Current() is not { } estate)
             return 0;
-        if (Plugin.Garden.Census.BoundKey(estate, patchOrdinal) is not { } key)
+        if (garden.Census.BoundKey(estate, patchOrdinal) is not { } key)
             return 0;
-        if (!CensusPump.LastOutdoor.TryGetValue(key, out var beds) || bedSlot >= beds.Count)
+        if (!mapWatcher.LastOutdoor.TryGetValue(key, out var beds) || bedSlot >= beds.Count)
             return 0;
         return beds[bedSlot].SpeciesIndex;
     }

@@ -7,7 +7,6 @@ namespace BalambGarden.Engine.Tests;
 public class ReceiptLogTests
 {
     private static readonly EstateKey Garden = new(340, 11, 32);
-    private static readonly EstateKey Other = new(340, 11, 33);
     private static readonly DateTimeOffset T0 = new(2026, 8, 23, 6, 0, 0, TimeSpan.Zero);
 
     /// <summary>A log with the id-space already open - the ordinary starting state, since
@@ -119,18 +118,19 @@ public class ReceiptLogTests
     public void Populated_log_round_trips()
     {
         var log = Live("k7f3qw");
+        Bed(log, SyncKind.Tend, T0.AddHours(-1));
+        log.MarkSent(1);
         Bed(log, SyncKind.Plant, T0);
         log.Append(SyncKind.Harvest, SyncSource.Chat, T0.AddHours(2), Garden, isPot: false,
             patchOrdinal: 0, bedSlot: 3, patchId: 0x3312, potKey: -1,
             data: new SyncData(Yields: [new SyncYield(4842, 2)]));
         Pot(log, SyncKind.Fertilize, T0.AddHours(3));
-        log.MarkSent(2);
 
         var back = ReceiptLog.FromJson(log.ToJson());
 
         Assert.Equal("k7f3qw", back.Era);
-        Assert.Equal(3, back.Counter);
-        Assert.Equal(2, back.LastSentSeq);
+        Assert.Equal(4, back.Counter);
+        Assert.Equal(1, back.LastSentSeq);
         // Record equality on SyncData compares Yields by reference, so the whole-log
         // comparison rides the serialized form; the entries themselves are checked field-wise.
         Assert.Equal(log.ToJson(), back.ToJson());
@@ -147,23 +147,6 @@ public class ReceiptLogTests
     }
 
     [Fact]
-    public void Round_trip_preserves_a_mixed_era_history()
-    {
-        var log = Live("aaaaaa");
-        Bed(log, SyncKind.Fertilize, T0);
-        log.MintEra("bbbbbb");
-        Bed(log, SyncKind.Tend, T0.AddHours(1));
-
-        var back = ReceiptLog.FromJson(log.ToJson());
-
-        Assert.Equal("bbbbbb", back.Era);
-        Assert.Equal(["aaaaaa", "bbbbbb"], back.Entries.Select(e => e.Era));
-        // Both entries are Seq 1; only the era tells them apart, and only one is cargo.
-        Assert.Equal([1L, 1L], back.Entries.Select(e => e.Seq));
-        Assert.Equal([SyncKind.Tend], back.Unsent().Select(e => e.Kind));
-    }
-
-    [Fact]
     public void Empty_log_round_trips()
     {
         var back = ReceiptLog.FromJson(new ReceiptLog().ToJson());
@@ -171,57 +154,6 @@ public class ReceiptLogTests
         Assert.Equal("", back.Era);
         Assert.Equal(0, back.Counter);
         Assert.Equal(0, back.LastSentSeq);
-    }
-
-    [Fact]
-    public void Last_fertilized_returns_the_latest_for_that_bed()
-    {
-        var log = Live();
-        Bed(log, SyncKind.Fertilize, T0);
-        Bed(log, SyncKind.Fertilize, T0.AddHours(9));
-        Bed(log, SyncKind.Fertilize, T0.AddHours(4));
-        Bed(log, SyncKind.Fertilize, T0.AddHours(20), bedSlot: 4);
-
-        Assert.Equal(T0.AddHours(9),
-            log.LastFertilizedAt(Garden, isPot: false, potKey: -1, patchOrdinal: 0, bedSlot: 3));
-    }
-
-    [Fact]
-    public void Last_fertilized_is_null_when_never_fertilized()
-    {
-        var log = Live();
-        Assert.Null(log.LastFertilizedAt(Garden, false, -1, 0, 3));
-
-        Bed(log, SyncKind.Fertilize, T0, estate: Other);
-        Assert.Null(log.LastFertilizedAt(Garden, false, -1, 0, 3));
-    }
-
-    [Fact]
-    public void A_tend_never_answers_for_fertilize()
-    {
-        var log = Live();
-        Bed(log, SyncKind.Tend, T0);
-        Assert.Null(log.LastFertilizedAt(Garden, false, -1, 0, 3));
-
-        Bed(log, SyncKind.Fertilize, T0.AddHours(1));
-        Bed(log, SyncKind.Tend, T0.AddHours(5));
-        Assert.Equal(T0.AddHours(1), log.LastFertilizedAt(Garden, false, -1, 0, 3));
-    }
-
-    [Fact]
-    public void Pot_and_bed_identities_never_cross_match()
-    {
-        var log = Live();
-        Pot(log, SyncKind.Fertilize, T0, potKey: 3);
-
-        // Same numbers on the bed side: ordinal 0, slot 3, key 3.
-        Assert.Null(log.LastFertilizedAt(Garden, isPot: false, potKey: 3, patchOrdinal: 0, bedSlot: 3));
-        Assert.Equal(T0,
-            log.LastFertilizedAt(Garden, isPot: true, potKey: 3, patchOrdinal: 0, bedSlot: 3));
-
-        var beds = Live();
-        Bed(beds, SyncKind.Fertilize, T0);
-        Assert.Null(beds.LastFertilizedAt(Garden, isPot: true, potKey: 3, patchOrdinal: 0, bedSlot: 3));
     }
 
     [Fact]
@@ -264,7 +196,7 @@ public class ReceiptLogTests
     }
 
     [Fact]
-    public void Minting_opens_a_fresh_id_space_and_keeps_history()
+    public void Minting_opens_a_fresh_id_space_and_resets_counter_and_high_water_mark()
     {
         var log = Live("oldera");
         Bed(log, SyncKind.Fertilize, T0);
@@ -276,12 +208,8 @@ public class ReceiptLogTests
         Assert.Equal("k7f3qw", log.Era);
         Assert.Equal(0, log.Counter);
         Assert.Equal(0, log.LastSentSeq);
-        Assert.Equal(2, log.Entries.Count);
-
+        Assert.Empty(log.Entries);
         Assert.Equal(1, Bed(log, SyncKind.Tend, T0.AddHours(2)).Seq);
-
-        // History survives the re-mint - the fertilize is still local truth.
-        Assert.Equal(T0, log.LastFertilizedAt(Garden, false, -1, 0, 3));
     }
 
     [Fact]
@@ -311,17 +239,128 @@ public class ReceiptLogTests
     }
 
     [Fact]
-    public void Last_fertilized_is_era_blind()
+    public void Marking_sent_prunes_acknowledged_entries_and_keeps_counter_and_unsent_tail()
     {
-        var log = Live("oldera");
-        Bed(log, SyncKind.Fertilize, T0);
+        var log = Live("e1");
+        for (var i = 0; i < 5; i++)
+            Bed(log, SyncKind.Tend, T0.AddHours(i));
+        Assert.Equal(5, log.Counter);
+        Assert.Equal(0, log.LastSentSeq);
 
-        log.MintEra("newera");
-        Assert.Equal(T0, log.LastFertilizedAt(Garden, false, -1, 0, 3));
+        log.MarkSent(3);
 
-        // And a newer fact from the current era still wins on time, not on era.
-        Bed(log, SyncKind.Fertilize, T0.AddHours(6));
-        Assert.Equal(T0.AddHours(6), log.LastFertilizedAt(Garden, false, -1, 0, 3));
+        Assert.Equal("e1", log.Era);
+        Assert.Equal(5, log.Counter);
+        Assert.Equal(3, log.LastSentSeq);
+        Assert.Equal([4L, 5L], log.Entries.Select(e => e.Seq));
+        Assert.Equal([4L, 5L], log.Unsent().Select(e => e.Seq));
+
+        var next = Bed(log, SyncKind.Tend, T0.AddHours(5));
+        Assert.Equal(6, next.Seq);
+        Assert.Equal(6, log.Counter);
+    }
+
+    [Fact]
+    public void Marking_sent_prunes_retired_older_eras_alongside_current_era()
+    {
+        var log = Live("e0");
+        Bed(log, SyncKind.Plant, T0);
+        Bed(log, SyncKind.Tend, T0.AddHours(1));
+        log.MintEra("e1");
+        Bed(log, SyncKind.Tend, T0.AddHours(2));
+        Bed(log, SyncKind.Fertilize, T0.AddHours(3));
+
+        log.MarkSent(1);
+
+        Assert.Equal("e1", log.Era);
+        Assert.Equal(2, log.Counter);
+        Assert.Equal(1, log.LastSentSeq);
+        var survivor = Assert.Single(log.Entries);
+        Assert.Equal("e1", survivor.Era);
+        Assert.Equal(2, survivor.Seq);
+    }
+
+    [Fact]
+    public void Loading_pre_prune_log_prunes_retired_and_acknowledged_entries_and_preserves_metadata()
+    {
+        // Build a pre-prune JSON holding 50 old-era entries + 10 current-era entries with LastSentSeq = 10.
+        var entries = new List<LoggedReceipt>();
+        for (var i = 1; i <= 50; i++)
+        {
+            entries.Add(new LoggedReceipt(
+                Seq: i, Era: "e0", Kind: SyncKind.Tend, Source: SyncSource.Chain,
+                At: T0.AddMinutes(i), Estate: Garden, IsPot: false,
+                PatchOrdinal: 0, BedSlot: 3, PatchId: 0x3312, PotKey: -1,
+                Data: SyncData.Empty, HouseId: 0x0037015401CB0039UL));
+        }
+        for (var i = 1; i <= 10; i++)
+        {
+            entries.Add(new LoggedReceipt(
+                Seq: i, Era: "e1", Kind: SyncKind.Tend, Source: SyncSource.Chain,
+                At: T0.AddHours(i), Estate: Garden, IsPot: false,
+                PatchOrdinal: 0, BedSlot: 3, PatchId: 0x3312, PotKey: -1,
+                Data: SyncData.Empty, HouseId: 0x0037015401CB0039UL));
+        }
+        var prePrune = new ReceiptLog
+        {
+            Version = 2,
+            Era = "e1",
+            Counter = 10,
+            LastSentSeq = 10,
+            Entries = entries,
+        };
+        var prePruneJson = prePrune.ToJson();
+
+        var loaded = ReceiptLog.FromJson(prePruneJson);
+
+        Assert.Equal(2, loaded.Version);
+        Assert.Equal("e1", loaded.Era);
+        Assert.Equal(10, loaded.Counter);
+        Assert.Equal(10, loaded.LastSentSeq);
+        Assert.Empty(loaded.Entries);
+        Assert.Empty(loaded.Unsent());
+        Assert.True(loaded.ToJson().Length < prePruneJson.Length / 10);
+
+        var next = Bed(loaded, SyncKind.Tend, T0.AddHours(11));
+        Assert.Equal(11, next.Seq);
+    }
+
+    [Fact]
+    public void Loading_pre_prune_log_with_partial_ack_retains_unsent_current_era_entries()
+    {
+        var entries = new List<LoggedReceipt>();
+        for (var i = 1; i <= 5; i++)
+        {
+            entries.Add(new LoggedReceipt(
+                Seq: i, Era: "e0", Kind: SyncKind.Plant, Source: SyncSource.Chat,
+                At: T0.AddMinutes(i), Estate: Garden, IsPot: false,
+                PatchOrdinal: 0, BedSlot: 3, PatchId: 0x3312, PotKey: -1,
+                Data: SyncData.Empty));
+        }
+        for (var i = 1; i <= 5; i++)
+        {
+            entries.Add(new LoggedReceipt(
+                Seq: i, Era: "e1", Kind: SyncKind.Tend, Source: SyncSource.Chain,
+                At: T0.AddHours(i), Estate: Garden, IsPot: false,
+                PatchOrdinal: 0, BedSlot: 3, PatchId: 0x3312, PotKey: -1,
+                Data: SyncData.Empty));
+        }
+        var prePrune = new ReceiptLog
+        {
+            Version = 2,
+            Era = "e1",
+            Counter = 5,
+            LastSentSeq = 3,
+            Entries = entries,
+        };
+
+        var loaded = ReceiptLog.FromJson(prePrune.ToJson());
+
+        Assert.Equal("e1", loaded.Era);
+        Assert.Equal(5, loaded.Counter);
+        Assert.Equal(3, loaded.LastSentSeq);
+        Assert.Equal([4L, 5L], loaded.Entries.Select(e => e.Seq));
+        Assert.Equal([4L, 5L], loaded.Unsent().Select(e => e.Seq));
     }
 }
 

@@ -9,8 +9,7 @@ using BalambGarden.Engine.Sync;
 namespace BalambGarden;
 
 /// <summary>The v2 spine: one ledger file, one census brain, one debug trail, one receipt log,
-/// and - since 2026-10-14 - one garden history. The POC ledger (Configuration.Ledger) is never
-/// read - fresh start by spec.</summary>
+/// and - since 2026-10-14 - one garden history.</summary>
 public sealed class GardenService
 {
     private readonly string ledgerPath;
@@ -56,21 +55,9 @@ public sealed class GardenService
         var receiptsPath = Path.Combine(configDirectory, "receipts.json");
         var historyPath = Path.Combine(configDirectory, "history.json");
 
-        var ledger = new LedgerStore();
-        if (File.Exists(ledgerPath))
-        {
-            try
-            {
-                ledger = LedgerStore.FromJson(File.ReadAllText(ledgerPath));
-            }
-            catch (Exception ex)
-            {
-                // Fail closed: never overwrite a file we could not read. Park it and start fresh.
-                var parked = ledgerPath + $".unreadable-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
-                File.Move(ledgerPath, parked);
-                Plugin.Log.Error($"[Garden] ledger unreadable ({ex.Message}) - parked at {parked}, starting fresh");
-            }
-        }
+        var ledger = LedgerMigration.LoadAndMigrate(ledgerPath, out var ledgerReport);
+        if (ledgerReport.LoadError is { } loadErr)
+            Plugin.Log.Error($"[Garden] ledger unreadable ({loadErr}) - parked at {ledgerReport.ParkedPath}, starting fresh");
 
         // Same law for the receipt log, and it matters more here: a parked receipt log is a
         // WIPE, and the era guard is built to see one (an empty era mints a fresh id-space
@@ -110,41 +97,27 @@ public sealed class GardenService
         var service = new GardenService(
             ledgerPath, ledger, trailPath, receiptsPath, receipts, historyPath, history);
 
-        // v2 -> v3 (2026-10-14): the per-bed observation ring becomes the planting record. The
-        // v2 file is copied aside ONCE before its first v3 write, because a v0.3.0 rollback
-        // reading a v3 file would see empty rows and overwrite them on its next save.
-        var migrated = false;
-        if (ledger.Version < LedgerStore.CurrentVersion)
-        {
-            var fromVersion = ledger.Version;
-            var backup = ledgerPath + $".pre-v{LedgerStore.CurrentVersion}.bak";
-            if (File.Exists(ledgerPath) && !File.Exists(backup))
-            {
-                File.Copy(ledgerPath, backup);
-                Plugin.Log.Information($"[Garden] ledger v{fromVersion} backed up to {backup} before the v{LedgerStore.CurrentVersion} migration");
-            }
-            if (fromVersion < 3)
-            {
-                var folded = LedgerMigration.FoldLegacyRings(ledger);
-                Plugin.Log.Information(
-                    $"[Garden] ledger migration: folded {folded} observation ring(s) into planting records (v3)");
-            }
-            var renamed = LedgerMigration.RenameFenceFields(ledger);
+        if (ledgerReport.BackupPath is { } backup)
             Plugin.Log.Information(
-                $"[Garden] ledger migration: v{fromVersion} -> v{LedgerStore.CurrentVersion}, {renamed} row(s) carried a fence under the old field names");
-            migrated = true;
+                $"[Garden] ledger v{ledgerReport.MigratedFromVersion} backed up to {backup} before the v{LedgerStore.CurrentVersion} migration");
+        if (ledgerReport.Migrated)
+        {
+            if (ledgerReport.MigratedFromVersion < 3)
+                Plugin.Log.Information(
+                    $"[Garden] ledger migration: folded {ledgerReport.FoldedRings} observation ring(s) into planting records (v3)");
+            if (ledgerReport.MigratedFromVersion < 4)
+                Plugin.Log.Information(
+                    $"[Garden] ledger migration: v{ledgerReport.MigratedFromVersion} -> v{LedgerStore.CurrentVersion}, {ledgerReport.RenamedFences} row(s) carried a fence under the old field names");
+            else
+                Plugin.Log.Information(
+                    $"[Garden] ledger migration: v{ledgerReport.MigratedFromVersion} -> v{LedgerStore.CurrentVersion}");
         }
-
-        // Ledgers written before 08-15 hold one physical plot as two records (the house
-        // interior had its own territory id). Idempotent: a clean file reports nothing. Runs
-        // AFTER the ring fold so it merges records, not rings.
-        var report = LedgerMigration.NormalizeEstates(ledger);
-        foreach (var note in report.Notes)
+        foreach (var note in ledgerReport.Normalization.Notes)
             Plugin.Log.Information($"[Garden] ledger migration: {note}");
-        foreach (var warning in report.Warnings)
+        foreach (var warning in ledgerReport.Normalization.Warnings)
             Plugin.Log.Warning($"[Garden] ledger migration COULD NOT MERGE - {warning}");
-        if (report.Changed || migrated)
-            service.Save();
+        if (ledgerReport.SaveError is { } saveErr)
+            Plugin.Log.Error($"[Garden] ledger save failed: {saveErr}");
 
         return service;
     }
@@ -280,6 +253,29 @@ public sealed class GardenService
         if (History.Record(HistoryEntry.FromOwn(entry, ownUser)))
             SaveHistory();
         return entry;
+    }
+
+    /// <summary>Guarded append contract shared by sighting and receipt paths: a receipt line may
+    /// refuse (no era minted yet, ruled at <see cref="ReceiptLog.Append"/>), and the callers are a
+    /// chat handler and the frame tick - a lost line is a smaller harm than a dead tick. The caller
+    /// owns <see cref="SaveReceipts"/>, batched at its own boundary.</summary>
+    internal bool TryAppendOwn(
+        SyncKind kind, SyncSource source, DateTimeOffset at, EstateKey estate, bool isPot,
+        int patchOrdinal, int bedSlot, ushort patchId, int potKey, SyncData? data = null, ulong houseId = 0)
+    {
+        try
+        {
+            AppendOwn(
+                kind, source, at, estate, isPot,
+                patchOrdinal: patchOrdinal, bedSlot: bedSlot, patchId: patchId, potKey: potKey,
+                data: data, houseId: houseId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning($"[Sync] {kind} receipt not written to history: {ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>Stamps the log's current era, counter and this machine into config - what

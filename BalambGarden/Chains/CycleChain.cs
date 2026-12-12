@@ -34,7 +34,7 @@ internal sealed class ReplantPlan
         var plan = new ReplantPlan();
         foreach (var bed in Plugin.Garden.Census.LedgerBeds)
         {
-            if (bed.Estate != estate || bed.PatchOrdinal != patchOrdinal || bed.IsPot)
+            if (bed.Estate != estate || bed.PatchOrdinal != patchOrdinal || bed.IsPot || bed.IsRetired)
                 continue;
             if (bed.Latest is not { SpeciesIndex: not 0 } latest)
                 continue;
@@ -63,7 +63,10 @@ internal sealed class ReplantPlan
 /// slots, checks it against the plan, and answers Yes only when it matches. That check is now
 /// guarding our own fill as well as a human's, which is exactly why it stays.</para>
 /// </summary>
-internal sealed unsafe class CycleChain : ChainBase
+internal sealed unsafe class CycleChain(
+    ArrivalMapWatcher mapWatcher,
+    PendingReceiptDesk receiptDesk,
+    ObtainWatch obtainWatch) : ChainBase
 {
     /// <summary>A cycle unit is harvest AND replant - two dialogues where a tend runs one,
     /// so the seed doubles the click budget. A seed, not a claim: the EWMA takes over at
@@ -110,14 +113,14 @@ internal sealed unsafe class CycleChain : ChainBase
 
     /// <summary>Freshest map read for planning, throttled: the dashboard's live pre-flight
     /// line asks every frame, and a map read every frame is a sensor, not a UI.</summary>
-    private static DateTime nextPlanSightUtc = DateTime.MinValue;
+    private DateTime nextPlanSightUtc = DateTime.MinValue;
 
-    internal static void RefreshForPlanning()
+    internal void RefreshForPlanning()
     {
         if (DateTime.UtcNow < nextPlanSightUtc)
             return;
         nextPlanSightUtc = DateTime.UtcNow.AddSeconds(2);
-        CensusPump.SightNow();
+        mapWatcher.SightNow();
     }
 
     /// <summary>First topsoil the bag actually holds, as a starting suggestion. Zero when
@@ -140,7 +143,7 @@ internal sealed unsafe class CycleChain : ChainBase
 
     /// <summary>Fail-closed: null means go. Every refusal names the shortfall in the
     /// player's own terms, because a cycle that half-runs costs seeds and a growth cycle.</summary>
-    internal static string? PreflightError(PatchGroup patch, ReplantPlan plan)
+    internal string? PreflightError(PatchGroup patch, ReplantPlan plan)
     {
         if (EstateSensor.Current() is not { } estate)
             return "not at an estate";
@@ -154,11 +157,6 @@ internal sealed unsafe class CycleChain : ChainBase
         var toHarvest = 0;
         foreach (var (slot, _) in plan.Seeds.OrderBy(kv => kv.Key))
         {
-            var recorded = Plugin.Garden.Census.LedgerBeds.FirstOrDefault(b =>
-                b.Estate == estate && b.PatchOrdinal == patch.Ordinal && b.BedSlot == slot && !b.IsPot);
-            if (recorded is null)
-                return $"bed {slot + 1} has no census record yet - stand by the patch a moment";
-
             var bedObject = patch.Beds.FirstOrDefault(b => b.Gimmick.BedIndex == slot);
             if (bedObject.Object is null || !bedObject.InReach)
                 return $"bed {slot + 1} isn't in reach";
@@ -202,10 +200,90 @@ internal sealed unsafe class CycleChain : ChainBase
         return null;
     }
 
+    /// <summary>Pre-flight for sowing a single empty bed (the Plant pop-up on the Garden tab):
+    /// bed in reach, map read does not show it occupied (if bound), and chosen soil/seed in bag
+    /// (0 = player picks at the game's menu). Fail-closed: null means go.</summary>
+    internal string? PlantPreflightError(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        if (EstateSensor.Current() is not { } estate)
+            return "not at an estate";
+        if (!patch.InReach)
+            return $"walk closer to patch {patch.Ordinal + 1} ({patch.Distance:F1}y away)";
+
+        var bedObject = patch.Beds.FirstOrDefault(b => b.Gimmick.BedIndex == slot);
+        if (bedObject.Object is null || !bedObject.InReach)
+            return $"bed {slot + 1} isn't in reach";
+
+        if (Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } mapKey
+            && mapWatcher.LastOutdoor.TryGetValue(mapKey, out var readings)
+            && readings.FirstOrDefault(r => r.Slot == slot) is { Occupied: true })
+            return $"bed {slot + 1} already has a plant in it";
+
+        var inventory = InventoryManager.Instance();
+        if (inventory == null)
+            return "inventory unavailable";
+
+        if (soilItemId != 0 && inventory->GetInventoryItemCount(soilItemId) < 1)
+        {
+            var soilName = Plugin.Tables.SoilByItemId(soilItemId)?.Name ?? PlantFlow.ItemName(soilItemId);
+            return $"need 1x {(soilName.Length > 0 ? soilName : "soil")}, have 0";
+        }
+
+        if (seedItemId != 0 && inventory->GetInventoryItemCount(seedItemId) < 1)
+        {
+            var seedName = Plugin.Tables.CropBySeedId(seedItemId)?.SeedName ?? PlantFlow.ItemName(seedItemId);
+            return $"need 1x {(seedName.Length > 0 ? seedName : $"seed {seedItemId}")}, have 0";
+        }
+
+        return null;
+    }
+
+    /// <summary>Sow one empty bed (the Plant pop-up on the Garden tab). 0 for soil or seed means
+    /// the player picks at the game's menu; the chain verifies the sow prompt before answering Yes.</summary>
+    internal string? PlantOne(PatchGroup patch, int slot, uint soilItemId, uint seedItemId)
+    {
+        mapWatcher.SightNow();
+
+        if (PlantPreflightError(patch, slot, soilItemId, seedItemId) is { } refusal)
+        {
+            LastOutcome = $"refused: {refusal}";
+            return refusal;
+        }
+
+        var estate = EstateSensor.Current()!;
+        var bedObject = patch.Beds.First(b => b.Gimmick.BedIndex == slot);
+        var label = $"bed {slot + 1}";
+        if (!BeginRun(1, $"planting {label}..."))
+            return LastOutcome;
+
+        TaskManager.DelayNext(ApplyJitter(Plugin.Configuration.TendPaceMS));
+        EnqueueGate(bedObject, slot, label);
+        TaskManager.Enqueue(() => Interact(bedObject.Object), $"interact-p {slot}");
+        TaskManager.Enqueue(AdvanceToMenu, $"advance-p {slot}");
+        TaskManager.Enqueue(() => SelectPlant(label, soilItemId, seedItemId), $"plant {slot}");
+        TaskManager.Enqueue(() => AwaitSow(label, soilItemId, seedItemId), HumanStepLimitMS, $"sow {slot}");
+
+        _settleUntil = DateTime.MinValue;
+        TaskManager.Enqueue(() =>
+            Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is { } key
+                ? AwaitMapSettle(key, [slot])
+                : true,
+            SettleStepLimitMS, "settle");
+
+        TaskManager.Enqueue(() =>
+        {
+            LastOutcome = $"done: {label} planted";
+            foreach (var line in Report)
+                Plugin.Log.Information($"[CycleChain] report: {line}");
+            return true;
+        }, "report");
+        return null;
+    }
+
     /// <summary>The one-bed harvest's pre-flight (rethink slice 5): the cycle's own checks for a
     /// harvest, and a harvest only - the bed in reach, the map read naming it ripe, a free bag
     /// slot for the yield. Fail-closed: null means go.</summary>
-    internal static string? HarvestPreflightError(PatchGroup patch, int slot)
+    internal string? HarvestPreflightError(PatchGroup patch, int slot)
     {
         if (EstateSensor.Current() is not { } estate)
             return "not at an estate";
@@ -231,12 +309,12 @@ internal sealed unsafe class CycleChain : ChainBase
 
     /// <summary>The patch's binding and its live map read, which both pre-flights need: the refusal,
     /// or null with <paramref name="readings"/> set.</summary>
-    private static string? PatchRead(EstateKey estate, PatchGroup patch, out IReadOnlyList<BedReading> readings)
+    private string? PatchRead(EstateKey estate, PatchGroup patch, out IReadOnlyList<BedReading> readings)
     {
         readings = [];
         if (Plugin.Garden.Census.BoundKey(estate, patch.Ordinal) is not { } mapKey)
             return $"patch {patch.Ordinal + 1} isn't bound yet - tend it once so the ledger knows which patch this is";
-        if (!CensusPump.LastOutdoor.TryGetValue(mapKey, out var read))
+        if (!mapWatcher.LastOutdoor.TryGetValue(mapKey, out var read))
             return "no map read for this patch yet - stand still for a moment";
         readings = read;
         return null;
@@ -249,7 +327,7 @@ internal sealed unsafe class CycleChain : ChainBase
     /// line's own re-read refreshes the map.</summary>
     internal string? HarvestOne(PatchGroup patch, int slot)
     {
-        CensusPump.SightNow();
+        mapWatcher.SightNow();
 
         if (HarvestPreflightError(patch, slot) is { } refusal)
         {
@@ -300,7 +378,7 @@ internal sealed unsafe class CycleChain : ChainBase
     {
         // The freshest possible read: pre-flight decides which beds get harvested, and a
         // stale stage would build the wrong queue.
-        CensusPump.SightNow();
+        mapWatcher.SightNow();
 
         if (PreflightError(patch, plan) is { } refusal)
         {
@@ -310,7 +388,7 @@ internal sealed unsafe class CycleChain : ChainBase
 
         var estate = EstateSensor.Current()!;
         var mapKey = Plugin.Garden.Census.BoundKey(estate, patch.Ordinal)!.Value;
-        var readings = CensusPump.LastOutdoor[mapKey];
+        var readings = mapWatcher.LastOutdoor[mapKey];
 
         var beds = plan.Seeds
             .OrderBy(kv => kv.Key)
@@ -395,8 +473,8 @@ internal sealed unsafe class CycleChain : ChainBase
             return false;
         _nextSettlePoll = DateTime.UtcNow.AddMilliseconds(SettlePollMS);
 
-        CensusPump.RefreshDisplayOnly();
-        var readings = CensusPump.LastOutdoor.GetValueOrDefault(mapKey);
+        mapWatcher.RefreshDisplayOnly();
+        var readings = mapWatcher.LastOutdoor.GetValueOrDefault(mapKey);
         var missing = slots
             .Where(s => readings?.FirstOrDefault(r => r.Slot == s) is not { Occupied: true })
             .ToList();
@@ -479,10 +557,10 @@ internal sealed unsafe class CycleChain : ChainBase
 
         // Arm BEFORE the yield can possibly land: the obtain line is the completion
         // signal and a line that arrives between selection and arming would be missed.
-        _armedAt = ObtainWatch.Arm();
+        _armedAt = obtainWatch.Arm();
         // RULING 4: the pending opens HERE, at the commit - the harvest is selected and the
         // receipt does not run until the yield lands, which is the whole gap the line beats.
-        CensusPump.OpenAtAct(ReceiptVerb.Harvest, _header, _plant, _currentBed);
+        receiptDesk.OpenAtAct(ReceiptVerb.Harvest, _header, _plant, _currentBed);
         Acted();
         return true;
     }
@@ -492,11 +570,11 @@ internal sealed unsafe class CycleChain : ChainBase
     /// yield nobody saw arrive.</summary>
     private bool? AwaitHarvest()
     {
-        if (!ObtainWatch.FiredSince(_armedAt))
+        if (!obtainWatch.FiredSince(_armedAt))
             return false;
 
-        RecordOutcome(CensusPump.OnBedReceipt(ReceiptVerb.Harvest, _header, _plant, _currentBed)
-            + $" (obtained {ObtainWatch.ItemsSince(_armedAt)})");
+        RecordOutcome(receiptDesk.OnBedReceipt(ReceiptVerb.Harvest, _header, _plant, _currentBed)
+            + $" (obtained {obtainWatch.ItemsSince(_armedAt)})");
         return true;
     }
 
@@ -556,8 +634,14 @@ internal sealed unsafe class CycleChain : ChainBase
         if (!_waitAnnounced && _fill is null && _filledBy.Length == 0 && PlantFlow.GardeningOpen())
         {
             _waitAnnounced = true;
-            var seedName = Plugin.Tables.CropBySeedId(seedId)?.SeedName ?? $"seed {seedId}";
-            var soilName = Plugin.Tables.SoilByItemId(soilId)?.Name ?? "soil";
+            var seedName = Plugin.Tables.CropBySeedId(seedId)?.SeedName
+                ?? (seedId != 0 ? PlantFlow.ItemName(seedId) : "your seed");
+            if (seedName.Length == 0)
+                seedName = $"seed {seedId}";
+            var soilName = Plugin.Tables.SoilByItemId(soilId)?.Name
+                ?? (soilId != 0 ? PlantFlow.ItemName(soilId) : "soil");
+            if (soilName.Length == 0)
+                soilName = "soil";
             Note($"{label}: fill {soilName} + {seedName}, then Confirm - waiting");
         }
 
@@ -575,9 +659,14 @@ internal sealed unsafe class CycleChain : ChainBase
     /// at this bed boundary rather than spending the wrong seed.</summary>
     private bool ConfirmSow(string label, string prompt, uint soilId, uint seedId)
     {
-        var expectedSoil = Plugin.Tables.SoilByItemId(soilId)?.Name;
-        var crop = Plugin.Tables.CropBySeedId(seedId);
-        var check = SowPrompt.Check(prompt, expectedSoil, crop?.SeedName);
+        var expectedSoil = soilId == 0 ? null : Plugin.Tables.SoilByItemId(soilId)?.Name ?? PlantFlow.ItemName(soilId);
+        if (expectedSoil is { Length: 0 })
+            expectedSoil = null;
+        var crop = seedId == 0 ? null : Plugin.Tables.CropBySeedId(seedId);
+        var expectedSeed = crop?.SeedName ?? (seedId == 0 ? null : PlantFlow.ItemName(seedId));
+        if (expectedSeed is { Length: 0 })
+            expectedSeed = null;
+        var check = SowPrompt.Check(prompt, expectedSoil, expectedSeed);
 
         if (!check.Ok)
         {
@@ -598,8 +687,8 @@ internal sealed unsafe class CycleChain : ChainBase
         // The soil rides it (v0.4.1): the question's own soil is the witness. The plan's id
         // stands in only when the check above actually compared it (the table knew its name).
         var soil = PlantFlow.SoilItemId(check.Parts!.Soil) ?? (expectedSoil is not null ? soilId : null);
-        CensusPump.OpenAtAct(ReceiptVerb.Plant, _header, plantName, _currentBed, soil);
-        RecordOutcome(CensusPump.OnBedReceipt(
+        receiptDesk.OpenAtAct(ReceiptVerb.Plant, _header, plantName, _currentBed, soil);
+        RecordOutcome(receiptDesk.OnBedReceipt(
             ReceiptVerb.Plant, _header, plantName, _currentBed, stageOverride: 1));
         return true;
     }
@@ -625,8 +714,8 @@ internal sealed unsafe class CycleChain : ChainBase
         var acted = _currentBed;
         // RULING 4: the pending opens HERE, at the commit - the tend is selected and the game's
         // line can land before the held receipt runs at the end of the dialogue.
-        CensusPump.OpenAtAct(ReceiptVerb.Tend, header, plant, acted);
-        _pendingReceipt = () => CensusPump.OnBedReceipt(ReceiptVerb.Tend, header, plant, acted);
+        receiptDesk.OpenAtAct(ReceiptVerb.Tend, header, plant, acted);
+        _pendingReceipt = () => receiptDesk.OnBedReceipt(ReceiptVerb.Tend, header, plant, acted);
         return true;
     }
 

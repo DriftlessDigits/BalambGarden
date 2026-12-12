@@ -13,19 +13,20 @@ using Dalamud.Interface.Utility.Raii;
 namespace BalambGarden.Windows;
 
 /// <summary>
-/// The Garden tab: one card per planted estate, most urgent first, each leading with its water
-/// deadline. Everything on it comes from <see cref="GardenBoard"/>; this file only draws - the
-/// order, the deadlines, the counts, the groups, the card's thirst, every container's look and
-/// what each container's menu offers are the board's. The card of the estate the player stands at
-/// (the here card, ruling 18) carries the verbs: Tend All and Replant ripe on it, and a click on
-/// a patch or a container in its picture opens a small menu (ruling 19: not modal, closed by a
-/// press or a click elsewhere) whose presses go through <see cref="Chains.GardenVerbs"/>; every
-/// other card carries Teleport, fired only by its click. Every colour value comes from
-/// <see cref="Palette"/>; plain ImGui text keeps the theme's colour.
+/// The Garden tab: one card per planted estate (plus the here card even when empty), most
+/// urgent first, each leading with its water deadline. Everything on it comes from
+/// <see cref="GardenBoard"/>; this file only draws - the order, the deadlines, the missing clocks,
+/// the groups, the card's thirst, every container's look and what each container's menu offers are
+/// the board's. The card of the estate the player stands at (the here card, ruling 18) carries the
+/// verbs: Tend All / Water All and Replant ripe on it, clicks on empty containers open the
+/// non-modal Plant pop-up, clicks on a patch open its menu (incl. the non-modal Cycle pop-up), and
+/// clicks on growing/ripe containers open their menu (<see cref="Chains.GardenVerbs"/>); every
+/// other card carries Teleport, fired only by its click, and every card carries Rename. Every
+/// colour value comes from <see cref="Palette"/>; plain ImGui text keeps the theme's colour.
 /// </summary>
 internal static class GardenTab
 {
-    private const float CardPad = 8f;
+    private const float CardPad = 10f;
     private const float CellGap = 3f;
     private const float PictureGap = 14f;
     private const float HeadlineScale = 1.35f;
@@ -43,15 +44,12 @@ internal static class GardenTab
     private static string notice = "";
     private static DateTime noticeUntil;
 
-    public static void Draw(Plugin plugin, EstateKey? here, DateTimeOffset now)
+    public static void Draw(Plugin plugin, EstateKey? here, IReadOnlyList<VisitCard> cards, DateTimeOffset now,
+        MainWindow host)
     {
         using var tab = ImRaii.TabItem("Garden###garden");
         if (!tab.Success)
             return;
-
-        var cards = GardenBoard.Cards(
-            Plugin.Garden.Ledger.Estates, Plugin.Garden.Census.LedgerBeds, RosterSensor.Current(),
-            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Looks.Holds);
 
         ImGui.Spacing();
         if (cards.Count == 0)
@@ -62,20 +60,20 @@ internal static class GardenTab
 
         foreach (var card in cards)
         {
-            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(card.Estate) : null, now);
+            DrawCard(plugin, card, card.Estate.Key == here ? ObjectsAt(plugin, card.Estate) : null, now, host);
             ImGui.Spacing();
         }
 
         DrawLanes(cards, now);
     }
 
-    private static HereObjects ObjectsAt(EstateRecord estate)
+    private static HereObjects ObjectsAt(Plugin plugin, EstateRecord estate)
     {
         var inside = EstateSensor.IsInside();
         return new HereObjects(estate,
             !inside && !estate.Key.IsIndoorOnly ? ObjectSensor.Patches() : [],
             inside ? ObjectSensor.AllPots() : [],
-            CensusPump.CoveredHere);
+            plugin.ArrivalMapWatcher.CoveredHere);
     }
 
     // ------------------------------------------------------------------ the timeline lanes
@@ -128,10 +126,8 @@ internal static class GardenTab
 
             DrawWaterBar(card, top, line, X, now);
 
-            var labelEnds = new Dictionary<LaneRow, float>();
-            foreach (var mark in card.Lane.Marks.OrderBy(m => m.From))
-                labelEnds[mark.Row] = DrawMark(mark, top + line * (mark.Row == LaneRow.Beds ? 1.15f : 2.15f), line * 0.7f,
-                    labelEnds.GetValueOrDefault(mark.Row, trackX), trackX + trackWidth, X);
+            DrawRowMarks(card, LaneRow.Beds, top + line * 1.15f, line * 0.7f, trackX, trackX + trackWidth, X);
+            DrawRowMarks(card, LaneRow.Pots, top + line * 2.15f, line * 0.7f, trackX, trackX + trackWidth, X);
         }
 
         draw.AddLine(new Vector2(X(now), lanesTop), new Vector2(X(now), lanesBottom),
@@ -165,9 +161,13 @@ internal static class GardenTab
         ImGui.SetCursorScreenPos(drop - new Vector2(r, r * 1.6f));
         ImGui.InvisibleButton("drop", new Vector2(r * 2, r * 3));
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(WindowFormat.DropHead(by.ToLocalTime(), card.DeadlineSeenFine, now.ToLocalTime())
-                             + "\n" + WindowFormat.WaterFrom(card.FirstToWilt, card.Lane.FromSowing, from, now, card.Lane.SeenFine)
+        {
+            var localBy = by.ToLocalTime();
+            var localNow = now.ToLocalTime();
+            ImGui.SetTooltip($"{WindowFormat.WaterBy(localBy, localNow)} ({WindowFormat.Countdown(localBy, localNow)})"
+                             + "\n" + WindowFormat.WaterFrom(card.FirstToWilt, card.Lane.FromSowing, from, now)
                              + WorstLine(card));
+        }
     }
 
     /// <summary>The card's worst look and what wears it, for the headline and drop hovers, on a line
@@ -175,66 +175,125 @@ internal static class GardenTab
     private static string WorstLine(VisitCard card)
         => WindowFormat.Worst(card.Worst, card.Thirst, card.WorstByClock) is { } line ? $"\n{line}" : "";
 
-    /// <summary>A ripe mark: a tick for an anchored window, a band as wide as its window (striped when
-    /// estimated), a dot at the now line for what is seen ripe; its crops and glyph beside it.
-    /// <paramref name="leftFree"/> is where the row's previous label ended; returns where this one ends.</summary>
-    private static float DrawMark(LaneMark mark, float y, float height, float leftFree, float right, Func<DateTimeOffset, float> x)
+    /// <summary>Draws every ripe mark on one row (<see cref="LaneRow.Beds"/> or <see cref="LaneRow.Pots"/>)
+    /// with uniform horizontal label collision guards across all mark kinds: shapes keep their true
+    /// time position (with a second dot at the now line nudged past the first label), and labels never
+    /// overlap an adjacent mark's label or get clipped on their left edge.</summary>
+    private static void DrawRowMarks(VisitCard card, LaneRow row, float y, float height, float trackX, float right,
+        Func<DateTimeOffset, float> x)
     {
+        var marks = card.Lane.Marks.Where(m => m.Row == row).OrderBy(m => m.From).ThenBy(m => m.Kind).ToList();
+        if (marks.Count == 0)
+            return;
+
         var draw = ImGui.GetWindowDrawList();
         var ripe = ImGui.ColorConvertFloat4ToU32(Palette.Ripe);
-        var x0 = x(mark.From);
-        var x1 = x(mark.To);
-        // What is ripe now, seen and by the clock, both sit at the now line: the second dot goes
-        // after the first one's label rather than under it.
-        if (mark.Kind == LaneMarkKind.RipeByClock)
-            x0 = MathF.Max(x0, leftFree + 6f + height / 2);
-        Vector2 min, max;
-        switch (mark.Kind)
+        var textY = y + (height - ImGui.GetTextLineHeight()) / 2;
+
+        // Raw time-axis extents for every mark on the row so earlier labels can detect collisions
+        // with upcoming marks cleanly.
+        (float Min, float Max) RawSpan(LaneMark m)
         {
-            case LaneMarkKind.Tick:
-                (min, max) = (new Vector2(x0 - 2f, y), new Vector2(x0 + 2f, y + height));
-                draw.AddRectFilled(min, max, ripe, 1f);
-                break;
-            case LaneMarkKind.RipeNow:
-                (min, max) = (new Vector2(x0 - height / 2, y), new Vector2(x0 + height / 2, y + height));
-                draw.AddCircleFilled((min + max) / 2, height / 2, ripe);
-                break;
-            case LaneMarkKind.RipeByClock:
-                // Hollow: the clock's word alone, the game has not shown it (spec ruling 24).
-                (min, max) = (new Vector2(x0 - height / 2, y), new Vector2(x0 + height / 2, y + height));
-                draw.AddCircle((min + max) / 2, height / 2 - 1f, ripe, 0, 2f);
-                break;
-            default:
-                (min, max) = (new Vector2(x0, y), new Vector2(MathF.Max(x1, x0 + 4f), y + height));
-                draw.AddRectFilled(min, max, ripe, height / 2);
-                if (mark.Kind == LaneMarkKind.EstimatedBand)
-                    Stripes(draw, min, max, ImGui.ColorConvertFloat4ToU32(Palette.RipeStripe));
-                break;
+            var mx0 = x(m.From);
+            return m.Kind switch
+            {
+                LaneMarkKind.Tick => (mx0 - 2f, mx0 + 2f),
+                LaneMarkKind.RipeNow or LaneMarkKind.RipeByClock => (mx0 - height / 2, mx0 + height / 2),
+                _ => (mx0, MathF.Max(x(m.To), mx0 + 4f)),
+            };
         }
 
-        var crops = string.Join(" + ", mark.Crops.Select(c => Plugin.Tables.SpeciesName(c)));
-        var who = mark.Row == LaneRow.Pots ? $"pots ({crops})" : crops;
-        var label = mark.Group is { } shown ? $"{who} {WindowFormat.Mark(shown.Window.Provenance)}"
-            : WindowFormat.LaneRipeLabel(who, mark.Kind == LaneMarkKind.RipeByClock);
-        // Beside the mark; before it when it would run off the lane's end and the row's previous
-        // label leaves room; otherwise beside it, cut at the end (the hover has it whole).
-        var labelWidth = ImGui.CalcTextSize(label).X;
-        var labelX = max.X + 5f + labelWidth <= right || min.X - 5f - labelWidth < leftFree + 5f
-            ? max.X + 5f
-            : min.X - 5f - labelWidth;
-        var labelPos = new Vector2(labelX, y + (height - ImGui.GetTextLineHeight()) / 2);
-        draw.PushClipRect(new Vector2(leftFree, y - height), new Vector2(right, y + height * 2), true);
-        draw.AddText(labelPos, ImGui.ColorConvertFloat4ToU32(Palette.RipeInk), label);
-        draw.PopClipRect();
-        var labelEnd = MathF.Max(labelX + labelWidth, max.X);
+        var rawSpans = marks.Select(RawSpan).ToList();
+        var layout = new List<(LaneMark Mark, Vector2 Min, Vector2 Max, string Label, float LabelX, float ClipLeft, string Crops)>(marks.Count);
 
-        ImGui.SetCursorScreenPos(min);
-        ImGui.InvisibleButton($"m{(int)mark.Row}-{mark.From.ToUnixTimeSeconds()}", Vector2.Max(max - min, new Vector2(4f, 4f)));
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(mark.Group is { } group
-                ? string.Join("\n\n", group.Crops.Select(c => $"{Plugin.Tables.SpeciesName(c.Species)}: {WindowText.WindowTooltip(c.Window)}"))
-                : WindowFormat.LaneRipeHover(crops, mark.Kind == LaneMarkKind.RipeByClock));
-        return labelEnd;
+        var leftFree = trackX;
+        for (var i = 0; i < marks.Count; i++)
+        {
+            var mark = marks[i];
+            var x0 = x(mark.From);
+            var x1 = x(mark.To);
+            // What is ripe now, seen and by the clock, both sit at the now line: nudge the second
+            // dot past the first one's label so the two dots do not overlap.
+            if (mark.Kind == LaneMarkKind.RipeByClock && layout.Any(e => e.Mark.Kind == LaneMarkKind.RipeNow))
+                x0 = MathF.Max(x0, leftFree + 6f + height / 2);
+
+            Vector2 min, max;
+            switch (mark.Kind)
+            {
+                case LaneMarkKind.Tick:
+                    (min, max) = (new Vector2(x0 - 2f, y), new Vector2(x0 + 2f, y + height));
+                    break;
+                case LaneMarkKind.RipeNow or LaneMarkKind.RipeByClock:
+                    (min, max) = (new Vector2(x0 - height / 2, y), new Vector2(x0 + height / 2, y + height));
+                    break;
+                default:
+                    (min, max) = (new Vector2(x0, y), new Vector2(MathF.Max(x1, x0 + 4f), y + height));
+                    break;
+            }
+
+            var crops = string.Join(" + ", mark.Crops.Select(c => Plugin.Tables.SpeciesName(c)));
+            var who = mark.Row == LaneRow.Pots ? $"pots ({crops})" : crops;
+            var label = mark.Group is not null
+                ? who
+                : WindowFormat.LaneRipeLabel(who, mark.Kind == LaneMarkKind.RipeByClock);
+            var labelWidth = ImGui.CalcTextSize(label).X;
+
+            var rightX = MathF.Max(max.X + 5f, leftFree + 6f);
+            for (var j = i + 1; j < marks.Count; j++)
+            {
+                var next = rawSpans[j];
+                if (next.Max - next.Min <= height + 2f && next.Min >= rightX - 2f && next.Min <= rightX + 12f)
+                    rightX = MathF.Max(rightX, next.Max + 5f);
+            }
+
+            var leftX = min.X - 5f - labelWidth;
+            var leftClear = leftX >= leftFree + 5f
+                && layout.All(prev => prev.Max.X <= leftX || prev.Min.X >= min.X)
+                && rawSpans.Skip(i + 1).All(next => next.Max <= leftX || next.Min >= min.X);
+            var hitsLater = rawSpans.Skip(i + 1).Any(next => next.Min < rightX + labelWidth && next.Max > rightX);
+            var placeLeft = leftClear && (rightX + labelWidth > right || hitsLater);
+
+            var labelX = placeLeft ? leftX : rightX;
+            layout.Add((mark, min, max, label, labelX, leftFree, crops));
+            leftFree = MathF.Max(leftFree, MathF.Max(labelX + labelWidth, max.X));
+        }
+
+        // Draw shapes first, then labels, so no tick or dot obscures label text.
+        for (var i = 0; i < layout.Count; i++)
+        {
+            var (mark, min, max, _, _, _, crops) = layout[i];
+            switch (mark.Kind)
+            {
+                case LaneMarkKind.Tick:
+                    draw.AddRectFilled(min, max, ripe, 1f);
+                    break;
+                case LaneMarkKind.RipeNow:
+                    draw.AddCircleFilled((min + max) / 2, height / 2, ripe);
+                    break;
+                case LaneMarkKind.RipeByClock:
+                    draw.AddCircle((min + max) / 2, height / 2 - 1f, ripe, 0, 2f);
+                    break;
+                default:
+                    draw.AddRectFilled(min, max, ripe, height / 2);
+                    if (mark.Kind == LaneMarkKind.EstimatedBand)
+                        Stripes(draw, min, max, ImGui.ColorConvertFloat4ToU32(Palette.RipeStripe));
+                    break;
+            }
+
+            ImGui.SetCursorScreenPos(min);
+            ImGui.InvisibleButton($"m{(int)mark.Row}-{mark.From.ToUnixTimeSeconds()}-{i}", Vector2.Max(max - min, new Vector2(4f, 4f)));
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(mark.Group is { } group
+                    ? string.Join("\n\n", group.Crops.Select(c => $"{Plugin.Tables.SpeciesName(c.Species)}: {WindowText.WindowTooltip(c.Window)}"))
+                    : WindowFormat.LaneRipeHover(crops, mark.Kind == LaneMarkKind.RipeByClock));
+        }
+
+        foreach (var (_, _, _, label, labelX, clipLeft, _) in layout)
+        {
+            draw.PushClipRect(new Vector2(clipLeft, y - height), new Vector2(right, y + height * 2), true);
+            draw.AddText(new Vector2(labelX, textY), ImGui.ColorConvertFloat4ToU32(Palette.RipeInk), label);
+            draw.PopClipRect();
+        }
     }
 
     /// <summary>Diagonal stripes across a band, clipped to it: estimated, not bracketed.</summary>
@@ -249,41 +308,58 @@ internal static class GardenTab
 
     // ------------------------------------------------------------------ the card
 
-    private static void DrawCard(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now)
+    private static void DrawCard(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         using var id = ImRaii.PushId(card.Estate.Key.BindingKey(0));
         var draw = ImGui.GetWindowDrawList();
         var width = ImGui.GetContentRegionAvail().X;
         var top = ImGui.GetCursorScreenPos();
 
-        ImGui.Dummy(new Vector2(0, CardPad / 2));
+        ImGui.Dummy(new Vector2(0, CardPad * 0.8f));
         ImGui.Indent(CardPad);
         using (ImRaii.Group())
         {
-            ImGui.Text(card.Estate.DisplayName);
-            if (here is not null)
-            {
-                ImGui.SameLine();
-                ImGui.TextDisabled("· you are here");
-            }
-            else
-                DrawTeleport(plugin, card.Estate);
+            DrawCardHeader(plugin, card.Estate, here is not null, host);
+            ImGui.Dummy(new Vector2(0, 2));
             DrawHeadline(card, now);
+            ImGui.Dummy(new Vector2(0, 2));
             DrawNotes(card, now);
-            DrawChips(card);
             DrawRipe(card, now);
             if (here is not null)
                 DrawHereButtons(plugin, card, here);
-            ImGui.Dummy(new Vector2(0, 2));
-            DrawPictures(plugin, card, here, now);
+            ImGui.Dummy(new Vector2(0, 4));
+            DrawPictures(plugin, card, here, now, host);
         }
         ImGui.Unindent(CardPad);
-        ImGui.Dummy(new Vector2(0, CardPad / 2));
+        ImGui.Dummy(new Vector2(0, CardPad * 0.8f));
 
         var bottom = ImGui.GetItemRectMax().Y;
         draw.AddRect(top, new Vector2(top.X + width, bottom),
             ImGui.ColorConvertFloat4ToU32(here is null ? Palette.Frame : Palette.HereFrame), 4f, ImDrawFlags.None,
             here is null ? 1f : 2f);
+    }
+
+    private static void DrawCardHeader(Plugin plugin, EstateRecord estate, bool isHere, MainWindow host)
+    {
+        if (host.DrawRenameInput(estate))
+            return;
+
+        ImGui.TextUnformatted(estate.DisplayName);
+        if (isHere)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("· you are here");
+        }
+        else
+        {
+            DrawTeleport(plugin, estate);
+        }
+
+        ImGui.SameLine(0f, 10f);
+        if (ImGui.SmallButton("Rename"))
+            host.BeginRename(estate);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Rename this estate");
     }
 
     // ------------------------------------------------------------------ the here card's verbs
@@ -312,10 +388,10 @@ internal static class GardenTab
                     : why);
     }
 
-    /// <summary>The here card's two buttons: outside, Tend All over the patches in reach and a
+    /// <summary>The here card's buttons: outside, Tend All over the patches in reach and a
     /// Replant ripe per patch in reach holding something ripe (the cycle runs one patch at a time);
-    /// inside, the pots' Water All and Replant ripe. Each claims what the press will act on, as the
-    /// estate tabs' buttons do, and greys while a run goes.</summary>
+    /// inside, the pots' Water All and Replant ripe. Each claims what the press will act on and
+    /// greys while a run goes.</summary>
     private static void DrawHereButtons(Plugin plugin, VisitCard card, HereObjects here)
     {
         using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
@@ -340,7 +416,7 @@ internal static class GardenTab
             return;
         }
 
-        var sweep = inReach.Select(p => (Patch: p, Beds: GardenVerbs.SweepBeds(estate, p))).ToList();
+        var sweep = inReach.Select(p => (Patch: p, Beds: plugin.Verbs.SweepBeds(estate, p))).ToList();
         var totalBeds = sweep.Sum(s => s.Beds.Count);
         var drewOne = false;
         if (totalBeds == 0)
@@ -378,7 +454,7 @@ internal static class GardenTab
 
     private static void DrawPotButtons(Plugin plugin, VisitCard card, HereObjects here)
     {
-        var waterable = GardenVerbs.WaterablePots(here.Pots);
+        var waterable = plugin.Verbs.WaterablePots(here.Pots);
         var ripeInReach = GardenVerbs.AnyRipePotOnCardInReach(card, here.Pots);
         if (waterable.Count > 0)
         {
@@ -392,7 +468,7 @@ internal static class GardenTab
             return;
         if (waterable.Count > 0)
             ImGui.SameLine();
-        if (ImGui.Button("Replant ripe##pots") && plugin.Verbs.ReplantPots(RecordsAt(here)) is { } refusal)
+        if (ImGui.Button("Replant ripe##pots") && plugin.Verbs.ReplantPots(GardenVerbs.RecordsAt(here.Estate.Key)) is { } refusal)
             Notice(refusal);
         Tip(plugin, here, "Harvest + replant every ripe pot with the same plant."
             + "\nSeed comes from its species, soil from your bags.");
@@ -408,7 +484,7 @@ internal static class GardenTab
         if (!ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             return;
         ImGui.SetTooltip(plugin.AnyChainBusy ? "a run is going - one chain at a time"
-            : !here.Covered ? "Balamb doesn't act here - not on your teleport list"
+            : !here.Covered ? GardenVerbs.NotCoveredRefusal
             : text);
     }
 
@@ -418,12 +494,9 @@ internal static class GardenTab
         noticeUntil = DateTime.UtcNow.AddSeconds(6);
     }
 
-    private static List<ClaimedBed> RecordsAt(HereObjects here)
-        => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == here.Estate.Key).ToList();
-
-    /// <summary>A patch's menu: Water Patch over its sweep and, with something ripe in it, its
-    /// Replant ripe; out of reach, how far away it is.</summary>
-    private static void DrawPatchMenu(Plugin plugin, VisitCard card, HereObjects here, int ordinal)
+    /// <summary>A patch's menu: Water Patch over its sweep, Replant ripe when ripe, and Cycle...
+    /// to open the non-modal patch planner; out of reach, how far away it is.</summary>
+    private static void DrawPatchMenu(Plugin plugin, VisitCard card, HereObjects here, int ordinal, MainWindow host)
     {
         ImGui.TextDisabled($"Patch {ordinal + 1}");
         var patch = here.Patches.FirstOrDefault(p => p.Ordinal == ordinal);
@@ -435,8 +508,9 @@ internal static class GardenTab
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
         {
-            var sweep = GardenVerbs.SweepBeds(here.Estate.Key, patch);
-            if (sweep.Count == 0)
+            var sweep = plugin.Verbs.SweepBeds(here.Estate.Key, patch);
+            var hasSweep = sweep.Count > 0;
+            if (!hasSweep)
                 ImGui.TextDisabled("ripe or empty - nothing to water");
             else if (ImGui.SmallButton("Water Patch"))
             {
@@ -444,9 +518,11 @@ internal static class GardenTab
                 ImGui.CloseCurrentPopup();
             }
 
-            if (GardenVerbs.AnyRipeOnCard(card, ordinal))
+            var hasRipe = GardenVerbs.AnyRipeOnCard(card, ordinal);
+            if (hasRipe)
             {
-                ImGui.SameLine();
+                if (hasSweep)
+                    ImGui.SameLine();
                 if (ImGui.SmallButton("Replant ripe"))
                 {
                     if (plugin.Verbs.ReplantPatch(here.Estate.Key, patch) is { } refusal)
@@ -455,29 +531,64 @@ internal static class GardenTab
                 }
                 Tip(plugin, here, ReplantPatchTip);
             }
+
+            if (hasSweep || hasRipe)
+                ImGui.SameLine();
+            if (ImGui.SmallButton("Cycle..."))
+            {
+                host.OpenCyclePatch(here.Estate.Key, ordinal);
+                ImGui.CloseCurrentPopup();
+            }
+            Tip(plugin, here, "Harvest and replant beds in this patch with the soil and seeds you pick.");
         }
     }
 
     /// <summary>A bed's or pot's menu: the presses its state allows (<see cref="GardenBoard.VerbsFor"/>),
-    /// on the object in front of the player; out of reach, how far away it is.</summary>
-    private static void DrawCellMenu(Plugin plugin, PatchPicture picture, ContainerCell cell, HereObjects here)
+    /// on the object in front of the player; out of reach, how far away it is; plus Retire for any
+    /// recorded container.</summary>
+    private static void DrawCellMenu(Plugin plugin, PatchPicture picture, ContainerCell cell, HereObjects here,
+        MainWindow host)
     {
         ImGui.TextDisabled(MenuTitle(picture, cell));
         var verbs = GardenBoard.VerbsFor(cell);
+        var drewAction = false;
         if (verbs.Count == 0)
         {
             if (cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty)
-                ImGui.TextDisabled(picture.IsPots
-                    ? $"sow it with Plant... on the {here.Estate.DisplayName} tab"
-                    : $"sow it with Cycle... on the {here.Estate.DisplayName} tab");
-            return;
+            {
+                if (ImGui.SmallButton("Plant..."))
+                {
+                    OpenPlantForCell(here, picture, cell, host);
+                    ImGui.CloseCurrentPopup();
+                }
+                drewAction = true;
+            }
+        }
+        else
+        {
+            using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
+            {
+                if (picture.IsPots)
+                    DrawPotMenu(plugin, cell, verbs, here, host);
+                else
+                    DrawBedMenu(plugin, picture.Ordinal!.Value, cell, verbs, here);
+            }
+            drewAction = true;
         }
 
-        using var disabled = ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered);
-        if (picture.IsPots)
-            DrawPotMenu(plugin, cell, verbs, here);
-        else
-            DrawBedMenu(plugin, picture.Ordinal!.Value, cell, verbs, here);
+        if (cell.Bed is { } record)
+        {
+            if (drewAction)
+                ImGui.Separator();
+            var retireKey = $"retire:{record.Estate.BindingKey(record.IsPot ? 1 : 0)}:{record.MapKey}:{record.BedSlot}";
+            if (host.ArmedButton(retireKey, "Retire", "Retire - sure?", small: true))
+            {
+                GardenVerbs.RetireContainer(record);
+                ImGui.CloseCurrentPopup();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Hide this container from cards and timelines.\nKeeps its ledger record and history; a sowing or living sighting brings it back.");
+        }
     }
 
     private static void DrawBedMenu(Plugin plugin, int ordinal, ContainerCell cell, IReadOnlyList<CellVerb> verbs,
@@ -524,7 +635,8 @@ internal static class GardenTab
         return null;
     }
 
-    private static void DrawPotMenu(Plugin plugin, ContainerCell cell, IReadOnlyList<CellVerb> verbs, HereObjects here)
+    private static void DrawPotMenu(Plugin plugin, ContainerCell cell, IReadOnlyList<CellVerb> verbs, HereObjects here,
+        MainWindow host)
     {
         var found = here.Pots.FindIndex(p => p.MapKey == cell.Position);
         if (found < 0 || !here.Pots[found].InReach)
@@ -540,6 +652,31 @@ internal static class GardenTab
             CellVerb.Harvest => Started(() => plugin.Verbs.HarvestPot(pot)),
             _ => cell.Bed is { } record ? plugin.Verbs.ReplantPot(record, pot) : null,
         });
+
+        if (verbs.Contains(CellVerb.Replant))
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Cycle..."))
+            {
+                host.OpenPlantForPot(here.Estate.Key, pot, cycle: true);
+                ImGui.CloseCurrentPopup();
+            }
+        }
+    }
+
+    private static void OpenPlantForCell(HereObjects here, PatchPicture picture, ContainerCell cell, MainWindow host)
+    {
+        if (!picture.IsPots)
+        {
+            host.OpenPlantForBed(here.Estate.Key, picture.Ordinal!.Value, cell.Position);
+            return;
+        }
+
+        var found = here.Pots.FindIndex(p => p.MapKey == cell.Position);
+        if (found >= 0)
+            host.OpenPlantForPot(here.Estate.Key, here.Pots[found]);
+        else
+            host.OpenPlantForPotKey(here.Estate.Key, cell.Position);
     }
 
     /// <summary>A menu's first line: the container and what it holds ("Bed 1 · Krakka Root, ripe").</summary>
@@ -563,19 +700,27 @@ internal static class GardenTab
     /// water clock says so plainly.</summary>
     private static void DrawHeadline(VisitCard card, DateTimeOffset now)
     {
+        var rowY = ImGui.GetCursorPosY();
         ImGui.SetWindowFontScale(HeadlineScale);
+        var bigHeight = ImGui.GetTextLineHeight();
         if (card.WaterBy is { } by)
         {
-            var (text, aside) = WindowFormat.Headline(by.ToLocalTime(), card.DeadlineSeenFine, now.ToLocalTime());
+            var localBy = by.ToLocalTime();
+            var localNow = now.ToLocalTime();
+            var text = WindowFormat.WaterBy(localBy, localNow);
+            var aside = WindowFormat.Countdown(localBy, localNow);
             if (ThirstColour(card.Thirst) is { } colour)
                 ImGui.TextColored(colour, text);
             else
                 ImGui.Text(text);
             ImGui.SetWindowFontScale(1f);
-            ImGui.SameLine();
+            var smallHeight = ImGui.GetTextLineHeight();
+            ImGui.SameLine(0f, 10f);
+            ImGui.SetCursorPosY(rowY + (bigHeight - smallHeight) * 0.78f);
             ImGui.TextDisabled(aside);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(WindowFormat.HeadlineHover(card.FirstToWilt, by.ToLocalTime(), card.DeadlineSeenFine) + WorstLine(card));
+                ImGui.SetTooltip(WindowFormat.FirstToWilt(card.FirstToWilt, localBy) + WorstLine(card));
+            ImGui.SetCursorPosY(rowY + bigHeight + ImGui.GetStyle().ItemSpacing.Y);
             return;
         }
 
@@ -595,47 +740,27 @@ internal static class GardenTab
         _ => null,
     };
 
-    /// <summary>The card's notes: the beds and pots with no watering recorded, in plain words (a
-    /// caution is a word, not a colour), and the pots the game showed wilting, purple: the live
-    /// map's where the player stands, the last sighting's elsewhere, with its age.</summary>
+    /// <summary>The card's notes: the beds and pots with neither a sowing nor a watering on record, in
+    /// plain words (a caution is a word, not a colour), and the pots the game showed wilting, purple:
+    /// the live map's where the player stands, the last sighting's elsewhere, with its age.</summary>
     private static void DrawNotes(VisitCard card, DateTimeOffset now)
     {
-        if (card.TendUnheard.Total > 0)
+        if (card.MissingClock.Total > 0)
         {
-            ImGui.Text(WindowFormat.NoWatering(card.TendUnheard));
+            ImGui.Text(WindowFormat.MissingClockNote(card.MissingClock));
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("clock counts from the sowing");
+                ImGui.SetTooltip("neither a sowing nor a watering is on record - no deadline");
         }
 
         if (card.PotsWilting > 0)
             ImGui.TextColored(Palette.WiltingInk, WindowFormat.PotsWilting(card.PotsWilting, card.PotsWiltingSeenAt, now));
     }
 
-    private static void DrawChips(VisitCard card)
+    private static string GroupWho(RipeGroup group, HashSet<ushort> bedSpecies)
     {
-        var span = $"{GardenBoard.ChipSpan.TotalHours:0}h";
-        Chip("water", card.Water.Total, WindowFormat.WaterDue(card.Water, span));
-        ImGui.SameLine();
-        Chip("harvest", card.Harvest, WindowFormat.HarvestDue(card.RipeNow, card.RipeByClock, span));
-        ImGui.SameLine();
-        Chip("replant", card.Replant, WindowFormat.ReplantDue(card.Replant, card.Dead, card.DeadByClock));
-    }
-
-    /// <summary>A count with its task word, framed, dimmed at zero so the chips that matter stand out.</summary>
-    private static void Chip(string label, int count, string tooltip)
-    {
-        var text = $"{label} {count}";
-        var pad = new Vector2(6f, 2f);
-        var size = ImGui.CalcTextSize(text) + pad * 2;
-        var pos = ImGui.GetCursorScreenPos();
-        ImGui.Dummy(size);
-        var draw = ImGui.GetWindowDrawList();
-        var lit = count > 0;
-        draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(
-            lit ? Palette.ChipLit : Palette.ChipUnlit), 6f);
-        draw.AddText(pos + pad, ImGui.ColorConvertFloat4ToU32(lit ? Palette.Text : Palette.TextDim), text);
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(tooltip);
+        var crops = string.Join(" + ", group.Crops.Select(c => Plugin.Tables.SpeciesName(c.Species)));
+        var ambiguousPot = group.IsPots && group.Crops.Any(c => bedSpecies.Contains(c.Species));
+        return ambiguousPot ? $"{crops} (pots)" : crops;
     }
 
     private static void DrawRipe(VisitCard card, DateTimeOffset now)
@@ -643,56 +768,70 @@ internal static class GardenTab
         if (card.Ripe.Count == 0)
             return;
 
-        ImGui.TextDisabled("ripe");
-        for (var i = 0; i < card.Ripe.Count; i++)
+        var bedSpecies = card.Ripe.Where(g => !g.IsPots).SelectMany(g => g.Crops).Select(c => c.Species).ToHashSet();
+        var first = card.Ripe[0];
+        var who = GroupWho(first, bedSpecies);
+        var line = $"{who} {WindowText.SpokenWindow(first.Window, now, approxMark: true)}";
+
+        using (ImRaii.Group())
         {
-            var group = card.Ripe[i];
+            ImGui.TextDisabled("ripe");
             ImGui.SameLine();
-            var crops = string.Join(" + ", group.Crops.Select(c => Plugin.Tables.SpeciesName(c.Species)));
-            var who = group.IsPots ? $"pots ({crops})" : crops;
-            ImGui.Text($"{who} {WindowText.SpokenWindow(group.Window, now, approxMark: true)} {WindowFormat.Mark(group.Window.Provenance)}");
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(string.Join("\n\n", group.Crops.Select(c =>
-                    $"{Plugin.Tables.SpeciesName(c.Species)}: {WindowText.WindowTooltip(c.Window)}")));
-            if (i < card.Ripe.Count - 1)
+            ImGui.Text(line);
+            if (card.Ripe.Count > 1)
             {
-                ImGui.SameLine();
-                ImGui.TextDisabled("·");
+                ImGui.SameLine(0f, 8f);
+                ImGui.TextDisabled($"(+{card.Ripe.Count - 1} later)");
             }
         }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(WindowFormat.RipeHover(card.Ripe, Plugin.Tables.SpeciesName, now, TimeZoneInfo.Local));
     }
 
     // ------------------------------------------------------------------ the garden picture
 
     /// <summary>Each patch as the game lays its beds out (<see cref="GardenBoard.RingPosition"/>),
-    /// side by side, then the pots in map-key order. A dashed outline marks a bed or pot with no
-    /// watering recorded, or one that reads empty now. On the here card the picture is larger, each
-    /// patch says whether it is in reach (one out of reach is dimmed), and a click on a patch (its
-    /// label or the middle of its ring) or on a container opens its menu.</summary>
-    private static void DrawPictures(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now)
+    /// side by side, then the pots in map-key order (including any unrecorded pots in reach on the
+    /// here card). On the here card the picture is larger, each patch says whether it is in reach
+    /// (one out of reach is dimmed), a click on a patch opens its menu (with Cycle...), a click on
+    /// an empty container opens the non-modal Plant pop-up, and a click on a planted container opens
+    /// its menu.</summary>
+    private static void DrawPictures(Plugin plugin, VisitCard card, HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         var side = ImGui.GetTextLineHeight() * 1.2f * (here is null ? 1f : HereScale);
         var first = true;
-        foreach (var patch in card.Patches.Where(p => !p.IsPots))
+
+        var outdoorPictures = card.Patches.Where(p => !p.IsPots).ToList();
+        if (here is not null)
+        {
+            foreach (var extra in here.Patches.Where(p => outdoorPictures.All(pic => pic.Ordinal != p.Ordinal)))
+                outdoorPictures.Add(new PatchPicture(extra.Ordinal,
+                    Enumerable.Range(0, GardenBoard.PatchSlots).Select(ContainerCell.Unclaimed).ToList()));
+            outdoorPictures = outdoorPictures.OrderBy(p => p.Ordinal).ToList();
+        }
+
+        foreach (var patch in outdoorPictures)
         {
             if (!first)
                 ImGui.SameLine(0f, PictureGap);
             first = false;
 
-            var sensed = here?.Patches.FirstOrDefault(p => p.Ordinal == patch.Ordinal);
+            var ordinal = patch.Ordinal!.Value;
+            var sensed = here?.Patches.FirstOrDefault(p => p.Ordinal == ordinal);
             var alpha = here is not null && sensed is not { InReach: true } ? Palette.OutOfReachAlpha : 1f;
             using (ImRaii.Group())
             {
-                var menu = $"patch{patch.Ordinal}";
+                var menu = $"patch{ordinal}";
+                var cycleOpen = here is not null && host.IsCycleOpenForPatch(here.Estate.Key, ordinal);
                 if (here is null)
-                    ImGui.TextDisabled($"patch {patch.Ordinal + 1}");
+                    ImGui.TextDisabled($"patch {ordinal + 1}");
                 else
                 {
-                    var label = sensed is null ? $"patch {patch.Ordinal + 1}"
-                        : sensed.InReach ? $"patch {patch.Ordinal + 1} · in reach"
-                        : $"patch {patch.Ordinal + 1} · {sensed.Distance:F1}y";
+                    var label = sensed is null ? $"patch {ordinal + 1}"
+                        : sensed.InReach ? $"patch {ordinal + 1} · in reach"
+                        : $"patch {ordinal + 1} · {sensed.Distance:F1}y";
                     using (ImRaii.PushColor(ImGuiCol.Text, Palette.TextDim))
-                        if (ImGui.Selectable(label, ImGui.IsPopupOpen(menu), ImGuiSelectableFlags.None,
+                        if (ImGui.Selectable(label, ImGui.IsPopupOpen(menu) || cycleOpen, ImGuiSelectableFlags.None,
                                 new Vector2(3 * (side + CellGap) - CellGap, 0)))
                             ImGui.OpenPopup(menu);
                 }
@@ -702,18 +841,22 @@ internal static class GardenTab
                 {
                     var (column, row) = GardenBoard.RingPosition(cell.Position);
                     ImGui.SetCursorScreenPos(origin + new Vector2(column, row) * (side + CellGap));
-                    DrawContainer(plugin, patch, cell, side, alpha, here, now);
+                    DrawContainer(plugin, patch, cell, side, alpha, here, now, host);
                 }
 
                 if (here is not null)
                 {
                     // The empty middle of the ring is the patch itself.
-                    ImGui.SetCursorScreenPos(origin + new Vector2(side + CellGap));
-                    if (ImGui.InvisibleButton($"middle{patch.Ordinal}", new Vector2(side, side)))
+                    var midPos = origin + new Vector2(side + CellGap);
+                    ImGui.SetCursorScreenPos(midPos);
+                    if (ImGui.InvisibleButton($"middle{ordinal}", new Vector2(side, side)))
                         ImGui.OpenPopup(menu);
+                    if (ImGui.IsPopupOpen(menu) || cycleOpen)
+                        ImGui.GetWindowDrawList().AddRect(midPos - new Vector2(2f), midPos + new Vector2(side + 2f),
+                            U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
                     using var popup = ImRaii.Popup(menu);
                     if (popup.Success)
-                        DrawPatchMenu(plugin, card, here, patch.Ordinal!.Value);
+                        DrawPatchMenu(plugin, card, here, ordinal, host);
                 }
 
                 ImGui.SetCursorScreenPos(origin + new Vector2(0, 3 * (side + CellGap)));
@@ -721,8 +864,16 @@ internal static class GardenTab
             }
         }
 
-        if (card.Patches.FirstOrDefault(p => p.IsPots) is not { } pots)
+        var pots = card.Patches.FirstOrDefault(p => p.IsPots);
+        var recordedKeys = pots?.Cells.Select(c => c.Position).ToHashSet() ?? [];
+        var retiredPotKeys = GardenVerbs.RetiredPotKeysAt(card.Estate.Key);
+        var unrecordedPots = here?.Pots
+            .Where(p => p.MapKey is not { } key || (!recordedKeys.Contains(key) && !retiredPotKeys.Contains(key)))
+            .ToList() ?? [];
+
+        if ((pots is null || pots.Cells.Count == 0) && unrecordedPots.Count == 0)
             return;
+
         if (!first)
             ImGui.SameLine(0f, PictureGap);
         // Standing outside, the pots are in the house: dimmed like a patch out of reach.
@@ -730,19 +881,60 @@ internal static class GardenTab
         using (ImRaii.Group())
         {
             ImGui.TextDisabled("pots");
-            for (var i = 0; i < pots.Cells.Count; i++)
+            var drew = false;
+            if (pots is not null)
             {
-                if (i > 0)
+                for (var i = 0; i < pots.Cells.Count; i++)
+                {
+                    if (drew)
+                        ImGui.SameLine(0f, CellGap);
+                    drew = true;
+                    DrawContainer(plugin, pots, pots.Cells[i], side, potsAlpha, here, now, host);
+                }
+            }
+
+            foreach (var pot in unrecordedPots)
+            {
+                if (drew)
                     ImGui.SameLine(0f, CellGap);
-                DrawContainer(plugin, pots, pots.Cells[i], side, potsAlpha, here, now);
+                drew = true;
+                DrawUnrecordedPot(pot, side, here!, host);
             }
         }
+    }
+
+    private static void DrawUnrecordedPot(PotObject pot, float side, HereObjects here, MainWindow host)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var panelKey = MainWindow.PanelKey(pot);
+        var alpha = pot.InReach ? 1f : Palette.OutOfReachAlpha;
+        var clicked = ImGui.InvisibleButton($"upot-{panelKey}", new Vector2(side, side));
+        var hovered = ImGui.IsItemHovered();
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+
+        draw.AddRectFilled(min, max, U32(Palette.Empty, alpha), 3f);
+        draw.AddRect(min, max, U32(Palette.Outline, alpha), 3f);
+
+        if (hovered)
+        {
+            var tip = pot.MapKey is { } mk ? $"Pot {mk} · Empty" : $"{pot.Name} · Not keyed yet";
+            if (!pot.InReach)
+                tip += $"\n{pot.Distance:F1}y away - walk closer";
+            ImGui.SetTooltip(tip);
+        }
+
+        if (host.IsPlantOpenForPot(here.Estate.Key, panelKey))
+            draw.AddRect(min - new Vector2(2f), max + new Vector2(2f), U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
+
+        if (clicked)
+            host.OpenPlantForPot(here.Estate.Key, pot);
     }
 
     private static uint U32(Vector4 colour, float alpha) => ImGui.ColorConvertFloat4ToU32(colour with { W = colour.W * alpha });
 
     private static void DrawContainer(Plugin plugin, PatchPicture patch, ContainerCell cell, float side, float alpha,
-        HereObjects? here, DateTimeOffset now)
+        HereObjects? here, DateTimeOffset now, MainWindow host)
     {
         var draw = ImGui.GetWindowDrawList();
         var id = $"c{patch.Ordinal?.ToString() ?? "p"}-{cell.Position}";
@@ -750,31 +942,19 @@ internal static class GardenTab
         var hovered = ImGui.IsItemHovered();
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
-        if (cell.ByClock)
-        {
-            // Hollow: the state's colour as a ring, the clock's word alone (spec ruling 24, the
-            // plan picture's B). Filled is what the game showed.
-            draw.AddRectFilled(min, max, U32(Palette.Hollow, alpha), 3f);
-            var ring = cell.Look == ContainerLook.Dead ? Palette.DeadRing : Fill(cell);
-            draw.AddRect(min + new Vector2(1.5f), max - new Vector2(1.5f), U32(ring, alpha), 3f, ImDrawFlags.None, 3f);
-            // No watering recorded keeps its dashed outline, outside the ring.
-            if (cell.TendUnheard)
-                DashedRect(draw, min, max, U32(Palette.Dashed, alpha));
-        }
+        draw.AddRectFilled(min, max, U32(Fill(cell), alpha), 3f);
+        // Dashed: no clock on record (neither sowing nor watering), or reads empty on the live map (simplify ruling 2).
+        if (cell.MissingClock || cell.Look == ContainerLook.ReadsEmpty)
+            DashedRect(draw, min, max, U32(Palette.Dashed, alpha));
         else
-        {
-            draw.AddRectFilled(min, max, U32(Fill(cell), alpha), 3f);
-            // Dashed: no watering recorded, or empty on the live map but not confirmed (ruling 22).
-            if (cell.TendUnheard || cell.Look == ContainerLook.ReadsEmpty)
-                DashedRect(draw, min, max, U32(Palette.Dashed, alpha));
-            else
-                draw.AddRect(min, max, U32(cell.Look == ContainerLook.Ripe
-                    ? Palette.RipeInk
-                    : Palette.Outline, alpha), 3f);
-        }
+            draw.AddRect(min, max, U32(cell.Look == ContainerLook.Ripe
+                ? Palette.RipeInk
+                : Palette.Outline, alpha), 3f);
 
-        // A dead plant wears a cross over its fill: the shape says dead, the earth says sow here.
-        if (cell.Look == ContainerLook.Dead)
+        // By-the-clock states keep their solid fill colour and wear "~" inside; seen-dead wears "X".
+        if (cell.ByClock)
+            DrawTilde(draw, min, max, side, U32(Palette.Text, alpha));
+        else if (cell.Look == ContainerLook.Dead)
         {
             var inset = new Vector2(side * 0.22f);
             var ink = U32(Palette.DeadMark, alpha);
@@ -782,28 +962,52 @@ internal static class GardenTab
             draw.AddLine(new Vector2(max.X - inset.X, min.Y + inset.Y), new Vector2(min.X + inset.X, max.Y - inset.Y), ink, 2f);
         }
 
-        // A pot whose clock rests on the seen-fine floor alone wears a "?": no watering recorded
-        // under its clock (ruled 2026-11-10 at slice 21's plan call; an uncoloured mark).
-        if (cell.SeenFineAt is not null)
-        {
-            var size = ImGui.CalcTextSize("?");
-            draw.AddText((min + max - size) * 0.5f, U32(Palette.Text, alpha), "?");
-        }
-
         if (hovered)
             ImGui.SetTooltip(CellTooltip(patch, cell, now));
 
-        // The here card: a click opens the container's menu; it closes on a press or a click elsewhere.
-        if (here is null || cell.Look == ContainerLook.Unclaimed)
+        if (here is null)
             return;
+
+        var isEmpty = cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty
+            || (!patch.IsPots && cell.Look == ContainerLook.Unclaimed);
         var menu = $"menu-{id}";
+        var plantOpen = isEmpty
+            ? patch.IsPots
+                ? host.IsPlantOpenForPot(here.Estate.Key, cell.Position)
+                : host.IsPlantOpenForBed(here.Estate.Key, patch.Ordinal!.Value, cell.Position)
+            : patch.IsPots && host.IsPlantOpenForPot(here.Estate.Key, cell.Position);
+
         if (clicked)
-            ImGui.OpenPopup(menu);
-        if (ImGui.IsPopupOpen(menu))
+        {
+            if (isEmpty)
+                OpenPlantForCell(here, patch, cell, host);
+            else
+                ImGui.OpenPopup(menu);
+        }
+
+        if (ImGui.IsPopupOpen(menu) || plantOpen)
             draw.AddRect(min - new Vector2(2f), max + new Vector2(2f), U32(Palette.MenuOpen, 1f), 4f, ImDrawFlags.None, 2f);
+
+        if (isEmpty)
+        {
+            if (cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty
+                && ImGui.BeginPopupContextItem(menu))
+            {
+                try
+                {
+                    DrawCellMenu(plugin, patch, cell, here, host);
+                }
+                finally
+                {
+                    ImGui.EndPopup();
+                }
+            }
+            return;
+        }
+
         using var popup = ImRaii.Popup(menu);
         if (popup.Success)
-            DrawCellMenu(plugin, patch, cell, here);
+            DrawCellMenu(plugin, patch, cell, here, host);
     }
 
     /// <summary>State colours (the colour map): green ramp by stage while growing, amber water soon,
@@ -839,70 +1043,27 @@ internal static class GardenTab
         Line(new Vector2(min.X, max.Y), min);
     }
 
-    private static string CellTooltip(PatchPicture patch, ContainerCell cell, DateTimeOffset now)
+    private static void DrawTilde(ImDrawListPtr draw, Vector2 min, Vector2 max, float side, uint colour)
     {
-        var name = patch.IsPots ? $"Pot {cell.Position}" : $"Bed {cell.Position + 1}";
-        switch (cell.Look)
-        {
-            case ContainerLook.Unclaimed:
-                return $"{name}: nothing recorded here";
-            case ContainerLook.Unread:
-                return $"{name}: recorded, contents not read yet";
-            case ContainerLook.Empty:
-                return $"{name}: empty - harvested or read empty, nothing sown since";
-            case ContainerLook.ReadsEmpty:
-                return $"{name}: reads empty now - harvested?";
-            case ContainerLook.Dead when cell.ByClock && cell.ClockSince is { } died:
-                return WindowFormat.DeadByClockHover(name, Plugin.Tables.SpeciesName(cell.Species),
-                    died.ToLocalTime(), cell.Bed?.LastTended?.ToLocalTime());
-            case ContainerLook.Dead:
-                return WindowFormat.DeadHover(name, Plugin.Tables.SpeciesName(cell.Species), cell.SeenDeadAt, now);
-        }
+        var center = (min + max) * 0.5f;
+        var halfW = side * 0.21f;
+        var amp = side * 0.085f;
+        var thickness = Math.Clamp(side * 0.06f, 1.25f, 1.75f);
+        const int segments = 12;
+        const float sweep = MathF.PI * 1.05f;
 
-        var lines = new List<string> { $"{name}: {Plugin.Tables.SpeciesName(cell.Species)}, stage {cell.Stage}" };
-        if (cell.Look == ContainerLook.Ripe && cell.ByClock && cell is { ClockSince: { } since, Clock: { } clock, Bed.Latest: { } read })
-            lines.Add(WindowFormat.RipeByClock(since.ToLocalTime(), clock.SownAt.ToLocalTime(), clock.Crop.GrowHours,
-                cell.Stage, read.At.ToLocalTime(), now.ToLocalTime()));
-        else if (cell.Look == ContainerLook.Ripe)
-            lines.Add(cell.SeenRipeAt is { } seen ? WindowFormat.SeenRipe(seen.ToLocalTime()) : "ripe now");
-        else if (cell.Ripe is { } ripe)
-            lines.Add($"ripe ~{WindowFormat.Range(ripe.Earliest.ToLocalTime(), ripe.Latest.ToLocalTime())} {WindowFormat.Mark(ripe.Provenance)}");
-
-        // Beds and pots alike run the clock (ruling 23); a pot whose wilt the game showed says so.
-        var shown = cell.WiltShown ? WindowFormat.ShownWilt(cell.WiltSeenAt, now) : null;
-        if (shown is not null && cell.Look == ContainerLook.Wilting)
-            lines.Add($"{shown} - water now");
-        else if (cell.SeenFineAt is { } seenFine)
+        draw.PathClear();
+        for (var i = 0; i <= segments; i++)
         {
-            // The seen-fine floor (slice 21): the deadline is the look itself, so no deadline line.
-            lines.Add(WindowFormat.SeenFineThirstLine(cell.Look));
-            lines.Add(WindowFormat.SeenFineClock(seenFine, cell.Bed?.LastTended, now));
-            return string.Join("\n", lines);
+            var t = (2f * i / segments) - 1f;
+            draw.PathLineTo(new Vector2(
+                center.X + t * halfW,
+                center.Y + MathF.Sin(t * sweep) * amp));
         }
-        else
-        {
-            if (WindowFormat.ThirstLine(cell.Look, cell.DiesAt?.ToLocalTime(), now.ToLocalTime(), cell.ByClock) is { } thirst)
-                lines.Add(thirst);
-            if (cell is { ByClock: true, Look: ContainerLook.Wilting, Clock: { } wiltClock })
-                lines.Add(WindowFormat.DyingFrom(wiltClock.DyingAt.ToLocalTime(), now.ToLocalTime()));
-            if (shown is not null)
-                lines.Add(shown);
-        }
-
-        if (cell.WaterBy is { } by)
-        {
-            lines.Add($"{WindowFormat.WaterBy(by.ToLocalTime(), now.ToLocalTime())} ({WindowFormat.Countdown(by, now)})");
-            lines.Add(cell.Bed?.LastTended is { } tended
-                ? $"watered {WindowFormat.Ago(tended, now)}"
-                : "no watering recorded - counting from the sowing");
-        }
-        else if (cell.OutlivedClock)
-            lines.Add(WindowFormat.OutlivedClock);
-        else if (cell.NeverWilts)
-            lines.Add("never wilts - no deadline");
-        else if (cell.Look != ContainerLook.Ripe)
-            lines.Add("no watering or sowing recorded - no deadline");
-
-        return string.Join("\n", lines);
+        draw.PathStroke(colour, ImDrawFlags.None, thickness);
     }
+
+    private static string CellTooltip(PatchPicture patch, ContainerCell cell, DateTimeOffset now)
+        => WindowFormat.CellHover(cell, patch.IsPots, cell.Species != 0 ? Plugin.Tables.SpeciesName(cell.Species) : "",
+            now, TimeZoneInfo.Local);
 }

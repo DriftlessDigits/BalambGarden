@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using BalambGarden.Chains;
 using BalambGarden.Engine.Derivations;
 using BalambGarden.Engine.Ledger;
 using Dalamud.Bindings.ImGui;
@@ -88,8 +89,9 @@ internal static class HistoryTab
     /// whether it is open.</summary>
     private sealed record DayLine(string Text, DateTimeOffset Day, bool Open) : Line;
 
-    /// <summary>A row: one cell per column.</summary>
-    private sealed record RowCells(Cell[] Cells) : Line;
+    /// <summary>A row: one cell per column, whether it is a sowing (drawn subtly dimmer than harvests),
+    /// and its 1-line soil hover when a sowing recorded one.</summary>
+    private sealed record RowCells(Cell[] Cells, bool IsPlant, string? SoilHover) : Line;
 
     /// <summary>A cell's words and how they draw: dim, or in the onion mark's gold (an onion
     /// harvest's crop, and its yield when heard), else full.</summary>
@@ -180,10 +182,8 @@ internal static class HistoryTab
             rowLines[row] = RowLine(row, aliases);
         Refold();
 
-        // Every day has its heading whether open or folded, so the headings in the fold are all of them.
+        // Column 0 measures timestamps only; day headings span across the full table row.
         widths = Columns.Select(c => ImGui.CalcTextSize(c).X).ToArray();
-        foreach (var heading in lines.OfType<DayLine>())
-            widths[0] = MathF.Max(widths[0], ImGui.CalcTextSize(heading.Text).X + ImGui.GetTreeNodeToLabelSpacing());
         foreach (var row in rowLines.Values.Cast<RowCells>())
             for (var c = 0; c < Columns.Length; c++)
                 widths[c] = MathF.Max(widths[c], ImGui.CalcTextSize(row.Cells[c].Text).X);
@@ -225,7 +225,9 @@ internal static class HistoryTab
             new Cell(WindowFormat.HistoryHand(entry, aliases)),
             new Cell(yield, yieldDim, Onion: onion && entry.Yields is { Count: > 0 }),
             new Cell(cross, crossDim),
-        ]);
+        ],
+        IsPlant: entry.Kind == HistoryKind.Plant,
+        SoilHover: WindowFormat.HistorySoil(entry, Plugin.Tables.SoilByItemId, PlantFlow.ItemName));
     }
 
     // ------------------------------------------------------------------ the four filters
@@ -311,6 +313,8 @@ internal static class HistoryTab
         if (!table.Success)
             return;
 
+        var tableClipMaxX = ImGui.GetWindowDrawList().GetClipRectMax().X;
+
         for (var c = 0; c < Columns.Length; c++)
             ImGui.TableSetupColumn(Columns[c], ImGuiTableColumnFlags.WidthFixed, widths[c]);
         ImGui.TableSetupScrollFreeze(0, 1);
@@ -340,7 +344,7 @@ internal static class HistoryTab
             clipper.Begin(lines.Count);
             while (clipper.Step())
                 for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
-                    Row(lines[i]);
+                    Row(lines[i], tableClipMaxX);
             clipper.End();
         }
         finally
@@ -349,12 +353,16 @@ internal static class HistoryTab
         }
     }
 
-    private static void Row(Line line)
+    private static void Row(Line line, float tableClipMaxX)
     {
         ImGui.TableNextRow();
         if (line is DayLine heading)
         {
             ImGui.TableNextColumn();
+            var draw = ImGui.GetWindowDrawList();
+            var colMin = draw.GetClipRectMin();
+            var colMax = draw.GetClipRectMax();
+            ImGui.PushClipRect(colMin, new Vector2(MathF.Max(colMin.X, tableClipMaxX), colMax.Y), false);
             using (ImRaii.PushColor(ImGuiCol.Text, Palette.TextDim))
             {
                 // ### keeps the id to the day alone, so a count that changes mid-click keeps the click.
@@ -363,21 +371,31 @@ internal static class HistoryTab
             }
             if (ImGui.IsItemToggledOpen())
                 toggled = heading.Day;
+            ImGui.PopClipRect();
             return;
         }
 
-        var cells = ((RowCells)line).Cells;
+        var row = (RowCells)line;
+        var cells = row.Cells;
+        var hovered = false;
 
-        for (var c = 0; c < Columns.Length; c++)
+        using (ImRaii.PushColor(ImGuiCol.Text, Palette.TextSubtle, row.IsPlant))
         {
-            ImGui.TableNextColumn();
-            var cell = cells[c];
-            if (cell.Text.Length == 0)
-                continue;
-            if (c == YieldColumn)
-                RightAlign(cell.Text, c);
-            WindowText.Text(cell.Text, cell.Dim, cell.Onion);
+            for (var c = 0; c < Columns.Length; c++)
+            {
+                ImGui.TableNextColumn();
+                var cell = cells[c];
+                if (cell.Text.Length == 0)
+                    continue;
+                if (c == YieldColumn)
+                    RightAlign(cell.Text, c);
+                WindowText.Text(cell.Text, cell.Dim, cell.Onion);
+                hovered |= ImGui.IsItemHovered();
+            }
         }
+
+        if (hovered && row.SoilHover is { } soil)
+            ImGui.SetTooltip(soil);
     }
 
     /// <summary>Moves the cursor so <paramref name="text"/> ends at its column's right edge.</summary>

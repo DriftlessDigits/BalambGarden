@@ -36,26 +36,19 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>What every button press starts. Screens draw and call it; it draws nothing.</summary>
     internal Chains.GardenVerbs Verbs { get; init; }
 
+    internal Game.ArrivalMapWatcher ArrivalMapWatcher { get; init; }
+    internal Game.SettleBuffer SettleBuffer { get; init; }
+    internal Game.PendingReceiptDesk PendingReceiptDesk { get; init; }
+    internal Game.SowQuestion SowQuestion { get; init; }
+    internal Game.ObtainWatch ObtainWatch { get; init; }
+    internal Game.ChatReceipts ChatReceipts { get; init; }
+    internal Sync.RelaySender RelaySender { get; init; }
+    internal Sync.RelayPoller RelayPoller { get; init; }
+
     /// <summary>One chain at a time. They all drive the same menus through the same
     /// character - two running at once would interleave clicks into a conversation
     /// neither of them is having.</summary>
     internal bool AnyChainBusy => TendChain.Busy || CycleChain.Busy || PotChain.Busy;
-
-    /// <summary>The one live plugin, for the static receipt paths that need to ask a question
-    /// only the instance can answer. Nulled on dispose so a hot-reload never leaves a stale
-    /// object answering for chains that no longer exist.</summary>
-    private static Plugin? instance;
-
-    /// <summary>Whether a chain is driving the character RIGHT NOW, reachable from the static
-    /// chat handler (ruling 5, 2026-08-23: the manual branch never runs while a chain is driving
-    /// - one character, one pair of hands, so a line that arrives mid-run is ours whether or not
-    /// a pending happened to match it).
-    ///
-    /// <para>A pass-through rather than a cached flag on purpose: a mirrored bool refreshed on
-    /// the framework tick would answer for the frame before the one the chat line landed in, and
-    /// the whole point of this gate is the boundary. No instance means no chains, which honestly
-    /// reads as nothing driving.</para></summary>
-    internal static bool AnyChainDriving => instance?.AnyChainBusy ?? false;
 
     /// <summary>Whichever chain the run log should be showing: the one that is running,
     /// or the last one launched once it finishes (its outcome is the thing to read).</summary>
@@ -73,6 +66,8 @@ public sealed class Plugin : IDalamudPlugin
         lastLaunched = chain;
         RunLogWindow.IsOpen = true;
     }
+
+    internal void NoteOnActiveRun(string line) => ActiveChain.AddNote(line);
 
     public readonly WindowSystem WindowSystem = new("BalambGarden");
     private ConfigWindow ConfigWindow { get; init; }
@@ -100,14 +95,37 @@ public sealed class Plugin : IDalamudPlugin
         // half in the receipt log, and this is the first point where both exist.
         WireSyncIdentity();
 
-        TendChain = new Chains.TendChain();
-        CycleChain = new Chains.CycleChain();
-        PotChain = new Chains.PotChain();
-        Verbs = new Chains.GardenVerbs(this);
+        var sowQuestion = new Game.SowQuestion(() => AnyChainBusy);
+        var obtainWatch = new Game.ObtainWatch();
+        Game.SettleBuffer settleBuffer = null!;
+        Game.PendingReceiptDesk pendingReceiptDesk = null!;
+        var arrivalMapWatcher = new Game.ArrivalMapWatcher(
+            Garden, Configuration, Tables,
+            () => AnyChainBusy,
+            (mapKey, slot) => settleBuffer.AwaitingSow(mapKey, slot),
+            () => pendingReceiptDesk.ClearJoinState());
+        settleBuffer = new Game.SettleBuffer(
+            Garden, arrivalMapWatcher, sowQuestion,
+            sow => pendingReceiptDesk.OnChatReceipt(
+                Engine.Sync.SyncKind.Plant, isPot: false, potKey: -1,
+                sow.PatchOrdinal, sow.BedSlot, sow.PatchId, parked: sow));
+        pendingReceiptDesk = new Game.PendingReceiptDesk(
+            Garden, Configuration, Tables, arrivalMapWatcher, settleBuffer, sowQuestion, NoteOnActiveRun);
 
-        // Only now: the chains the accessor answers about have to exist before anything can be
-        // told they are idle.
-        instance = this;
+        SowQuestion = sowQuestion;
+        ObtainWatch = obtainWatch;
+        ArrivalMapWatcher = arrivalMapWatcher;
+        SettleBuffer = settleBuffer;
+        PendingReceiptDesk = pendingReceiptDesk;
+        ChatReceipts = new Game.ChatReceipts(
+            Garden, Tables, arrivalMapWatcher, pendingReceiptDesk, settleBuffer, () => AnyChainBusy);
+        RelaySender = new Sync.RelaySender(Garden, Configuration);
+        RelayPoller = new Sync.RelayPoller(Garden, Configuration, arrivalMapWatcher);
+
+        TendChain = new Chains.TendChain(pendingReceiptDesk);
+        CycleChain = new Chains.CycleChain(arrivalMapWatcher, pendingReceiptDesk, obtainWatch);
+        PotChain = new Chains.PotChain(arrivalMapWatcher, pendingReceiptDesk, obtainWatch);
+        Verbs = new Chains.GardenVerbs(this);
 
         ConfigWindow = new ConfigWindow(this);
         MainWindow = new MainWindow(this);
@@ -137,17 +155,17 @@ public sealed class Plugin : IDalamudPlugin
 
         // Harvest has no closing dialogue - the chat obtain line is its only completion
         // signal (capture 2026-08-15 F4), so the listener lives as long as the plugin does.
-        Game.ObtainWatch.Start();
+        ObtainWatch.Start();
 
         // The chat line is the game's own confirmation of a gardening act: it closes a chain's
         // pending receipt, and it IS the whole event when a human acted by hand (receipt
         // lifecycle, ratified 2026-08-23). Either way the listener lives as long as the plugin
         // does. Not debug-gated: the receipt it writes is the product.
-        Game.ChatReceipts.Start();
+        ChatReceipts.Start();
 
         // The sow question names a sow's soil and nothing else does (v0.4.1). A passive reader
         // of the yes/no prompt, never an answerer; shipping, like the chat listener above.
-        Game.SowQuestion.Start();
+        SowQuestion.Start();
 
         // A zone line pulls the next relay poll close (piece 3's zone-in cadence) - the
         // moment you arrive somewhere is the moment a foreign receipt would matter. It is also
@@ -161,19 +179,10 @@ public sealed class Plugin : IDalamudPlugin
         // does the arming, so a hot-load next to a pot re-arms within seconds.
         Svc.ClientState.TerritoryChanged += OnTerritoryChanged;
 #endif
-
-        // Add a simple message to the log with level set to information
-        // Use /xllog to open the log window in-game
-        // Example Output: 00:57:54.959 | INF | [BalambGarden] ===A cool log message from Balamb Garden===
-        Log.Information($"===A cool log message from {PluginInterface.Manifest.Name}===");
     }
 
     public void Dispose()
     {
-        // FIRST, before a single subscriber comes off: the chat handler is still live for the
-        // rest of this method, and it must not be asking a half-torn-down plugin about chains.
-        instance = null;
-
         // Unregister all actions to not leak anything during disposal of plugin
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleConfigUi;
@@ -184,10 +193,14 @@ public sealed class Plugin : IDalamudPlugin
 #if DEBUG
         Svc.ClientState.TerritoryChanged -= OnTerritoryChanged;
 #endif
-        Game.ObtainWatch.Stop();
-        Game.ChatReceipts.Stop();
-        Game.SowQuestion.Stop();
-        Game.CensusPump.Shutdown();
+        ObtainWatch.Dispose();
+        ChatReceipts.Dispose();
+        SowQuestion.Dispose();
+        SettleBuffer.Dispose();
+        ArrivalMapWatcher.Dispose();
+        PendingReceiptDesk.Dispose();
+        RelaySender.Dispose();
+        RelayPoller.Dispose();
 #if DEBUG
         // A watcher left registered would outlive the plugin its callback belongs to.
         Chains.PlantFlow.StopWatching();
@@ -267,23 +280,31 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private static void OnZoneLine(uint territory)
+    private void OnZoneLine(uint territory)
     {
-        Sync.RelayPoller.NoteZoneIn();
+        RelayPoller.NoteZoneIn();
         Game.RosterSensor.NoteArrival();
+        ArrivalMapWatcher.OnZoneLine();
     }
 
-    private static void OnLogin() => Game.RosterSensor.NoteArrival();
+    private void OnLogin() => Game.RosterSensor.NoteArrival();
 
     /// <summary>Nothing sensed before the player exists: no character, no estate,
-    /// no census. The pump throttles itself past this gate.</summary>
+    /// no census. The watcher throttles itself past this gate.</summary>
     private void OnFrameworkUpdate(IFramework framework)
     {
         if (!PlayerState.IsLoaded)
             return;
-        Game.CensusPump.Tick();
-        Sync.RelaySender.Tick();
-        Sync.RelayPoller.Tick();
+        PendingReceiptDesk.Tick();
+        SettleBuffer.Tick();
+#if DEBUG
+        // Above the 2-second census gate: plant-flow dialogs open and close within a couple of seconds.
+        if (Chains.PlantFlow.Watching)
+            Chains.PlantFlow.Tick();
+#endif
+        ArrivalMapWatcher.Tick();
+        RelaySender.Tick();
+        RelayPoller.Tick();
 #if DEBUG
         AutoArmWatcher();
 #endif

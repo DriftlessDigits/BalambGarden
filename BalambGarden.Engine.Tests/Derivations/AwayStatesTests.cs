@@ -16,6 +16,7 @@ public class AwayStatesTests
 
     // Data/Crops.json: Krakka Root grow 72h, wilt 24h, wither 48h; Thavnairian Onion grow 240h,
     // wilt 24h, wither 48h. Sunflowers: a flowerpot flower, no crop row.
+    private const ushort RoyalKukuru = 36;
     private const ushort Krakka = 49;
     private const ushort Onion = 50;
     private const ushort Sunflowers = 103;
@@ -132,21 +133,22 @@ public class AwayStatesTests
         var card = Card([bed], Cst("2026-11-12T20:00:00"));
 
         Assert.Null(card.WaterBy);
-        Assert.Equal(0, card.Water.Total);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
         Assert.Equal(0, card.Worst.Total);
         Assert.Null(card.Lane.WaterFrom);
-        Assert.Equal((1, 1, 1), (card.RipeNow, card.RipeByClock, card.Harvest));
+        Assert.Equal((1, 1), (card.RipeNow, card.RipeByClock));
         var mark = Assert.Single(card.Lane.Marks);
         Assert.Equal(LaneMarkKind.RipeByClock, mark.Kind);
     }
+
+    private static GardenVerdict VerdictOf(IReadOnlyList<EstateRecord> estates, IReadOnlyList<ClaimedBed> beds, DateTimeOffset now)
+        => GardenBoard.Verdict(estates, beds, new AccessRoster(estates.Select(e => new RosterEstate(e.Key, "test")).ToList()), T, now);
 
     [Fact] // the line above the tabs counts it ripe, by the clock, and not thirsty
     public void TheLineAboveTheTabsCountsTheClocksRipeAndNoThirst()
     {
         var bed = Seed.Tend(KrakkaSownMonday(), Cst("2026-11-11T18:00:00"));
-        var verdict = Verdicts.ForGarden([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [bed], T,
-            new ClockWiltSource(), Cst("2026-11-12T20:00:00"));
+        var verdict = VerdictOf([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [bed], Cst("2026-11-12T20:00:00"));
         Assert.Equal("1 bed ripe at FC Estate (1 by the clock)", verdict.Text);
     }
 
@@ -162,17 +164,17 @@ public class AwayStatesTests
             Seed.Tend(Seed.Plant(new ClaimedBed { Estate = other, MapKey = 5, PatchOrdinal = 0, BedSlot = 0 },
                 Cst("2026-11-09T18:00:00"), Krakka, stage: 0), Cst("2026-11-11T18:00:00")),
         };
-        var verdict = Verdicts.ForGarden(
+        var verdict = VerdictOf(
             [new EstateRecord { Key = Yard, Nickname = "FC Estate" }, new EstateRecord { Key = other, Nickname = "Home" }],
-            beds, T, new ClockWiltSource(), now);
+            beds, now);
         Assert.Equal("2 beds ripe at FC Estate (1 by the clock) · 1 more ripe elsewhere (1 by the clock)", verdict.Text);
     }
 
     [Fact] // the clock's dead asks for no water in the line above the tabs either
     public void DeadByTheClockIsNotThirsty()
     {
-        var verdict = Verdicts.ForGarden([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [KrakkaSownMonday()], T,
-            new ClockWiltSource(), Cst("2026-11-11T19:00:00"));
+        var verdict = VerdictOf([new EstateRecord { Key = Yard, Nickname = "FC Estate" }], [KrakkaSownMonday()],
+            Cst("2026-11-11T19:00:00"));
         Assert.DoesNotContain("thirsty", verdict.Text);
     }
 
@@ -208,7 +210,6 @@ public class AwayStatesTests
         var cell = Only(card);
         Assert.Equal((ContainerLook.Ripe, true), (cell.Look, cell.ByClock));
         Assert.Null(card.WaterBy);
-        Assert.Equal(0, card.Water.Total);
         Assert.Equal(ContainerLook.Growing, card.Thirst);
         Assert.Equal(1, card.RipeByClock);
     }
@@ -257,5 +258,56 @@ public class AwayStatesTests
         var bed = Seed.Sight(KrakkaSownMonday(), Cst("2026-11-10T08:00:00"), Krakka, stage: 5);
         var cell = Only(Card([bed], Cst("2026-11-10T09:00:00"), held: _ => true));
         Assert.Equal((ContainerLook.Growing, false), (cell.Look, cell.ByClock));
+    }
+
+    [Fact] // a settled growing look >3h past RipeAt disproves a stale anchor permanently and keeps real tend receipts
+    public void SettledGrowingLookFarPastRipeAtDropsStaleAnchorAndNeverFlipsBackToRipe()
+    {
+        var sown = Cst("2026-12-03T16:58:00");
+        var bed = Seed.Plant(Bed(), sown, RoyalKukuru, stage: 1);
+        Seed.Sight(bed, Cst("2026-12-07T20:40:00"), RoyalKukuru, stage: 1);
+        Seed.Tend(bed, Cst("2026-12-11T22:44:00"), RoyalKukuru);
+        Seed.Sight(bed, Cst("2026-12-12T12:43:58"), RoyalKukuru, stage: 3);
+
+        foreach (var checkAt in new[] { Cst("2026-12-12T12:44:00"), Cst("2026-12-12T14:44:00") })
+        {
+            var cell = Only(Card([bed], checkAt));
+            Assert.Equal((ContainerLook.Growing, false), (cell.Look, cell.ByClock));
+            Assert.False(cell.MissingClock);
+            Assert.Equal(Cst("2026-12-13T10:44:00"), cell.WaterBy);
+            Assert.NotNull(cell.Ripe);
+            Assert.Equal(Provenance.Estimated, cell.Ripe!.Provenance);
+            Assert.True(cell.Ripe.Latest > checkAt);
+        }
+    }
+
+    [Fact] // first-time late arrival still holds for 5s settle; return visits after disproval do not flicker
+    public void HeldArrivalLookFarPastRipeAtHoldsOnceThenSkipsClockOnReturnVisits()
+    {
+        var sown = Cst("2026-12-03T16:58:00");
+        var bed = Seed.Plant(Bed(), sown, RoyalKukuru, stage: 1);
+        Seed.Tend(bed, Cst("2026-12-12T10:00:00"), RoyalKukuru);
+
+        var firstVisit = Cst("2026-12-12T12:00:00");
+        Seed.Sight(bed, firstVisit, RoyalKukuru, stage: 3);
+        Assert.Equal(PlantState.Ripe, GardenBoard.ClockState(bed, T, firstVisit));
+        var heldCell = Only(Card([bed], firstVisit, held: _ => true));
+        Assert.Equal((ContainerLook.Ripe, true), (heldCell.Look, heldCell.ByClock));
+
+        var returnVisit = firstVisit.AddHours(2);
+        Seed.Sight(bed, returnVisit, RoyalKukuru, stage: 3);
+        Assert.Null(GardenBoard.ClockState(bed, T, returnVisit));
+    }
+
+    [Fact] // a disproved sowing anchor without a watering receipt reads missing-clock instead of dying off stale PlantedAt
+    public void DisprovedAnchorWithNoTendRecordReadsMissingClockInsteadOfStaleDying()
+    {
+        var bed = Seed.Plant(Bed(), Cst("2026-12-03T16:58:00"), RoyalKukuru, stage: 1);
+        Seed.Sight(bed, Cst("2026-12-12T12:43:58"), RoyalKukuru, stage: 3);
+
+        var cell = Only(Card([bed], Cst("2026-12-12T12:44:00")));
+        Assert.Equal((ContainerLook.Growing, false), (cell.Look, cell.ByClock));
+        Assert.True(cell.MissingClock);
+        Assert.Null(cell.WaterBy);
     }
 }

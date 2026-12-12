@@ -83,13 +83,19 @@ public class CensusEngineTests
     }
 
     [Fact]
-    public void AbandonRemoves()
+    public void RetireMarksRowRetiredWithoutRemovingItOrItsPlantingData()
     {
         var engine = new CensusEngine(new LedgerStore());
         engine.Bind(Gardener, 0, 110);
         var bed = engine.OnReceipt(Tend(3))!;
-        engine.Abandon(bed);
-        Assert.Empty(engine.LedgerBeds);
+        var retiredAt = T0.AddHours(2);
+
+        engine.Retire(bed, retiredAt);
+
+        Assert.Same(bed, Assert.Single(engine.LedgerBeds));
+        Assert.Equal(retiredAt, bed.RetiredAt);
+        Assert.True(bed.IsRetired);
+        Assert.Equal(T0, bed.LastTended);
     }
 
     [Fact] // same bed, second receipt: one record, two observations - never duplicates
@@ -398,5 +404,97 @@ public class CensusEngineTests
         Assert.Single(bed.StageSeen);                // stage 2 twice = one bracket
         Assert.Null(bed.PlantingResetAt);
         Assert.Equal(T0, bed.LastTended);
+    }
+
+    // ------------------------------------------------------------------ retire and auto-revive
+
+    [Fact] // rethink slice 13: an own sowing revives a retired bed or pot
+    public void OwnPlantReceiptRevivesRetiredContainer()
+    {
+        var engine = new CensusEngine(new LedgerStore());
+        var estate = new EstateKey(344, 24, 41);
+        engine.Bind(estate, 126, 126, isPot: true);
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 44, 3, 0, true)], T0, isPot: true, mayRecord: true);
+        var pot = Assert.Single(engine.LedgerBeds);
+
+        engine.Retire(pot, T0.AddHours(1));
+        Assert.True(pot.IsRetired);
+
+        engine.OnReceipt(new ReceiptEvent(estate, 126, 0, ReceiptVerb.Plant, 0x41, 0, T0.AddHours(2), IsPot: true));
+
+        Assert.Null(pot.RetiredAt);
+        Assert.False(pot.IsRetired);
+        Assert.Equal(0x41, pot.Latest!.SpeciesIndex);
+    }
+
+    [Fact] // a live sighting with an occupied living plant (including stage 0 fresh sow) revives a retired container
+    public void LivingSightingRevivesRetiredContainer()
+    {
+        var engine = new CensusEngine(new LedgerStore());
+        var estate = new EstateKey(344, 24, 41);
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 44, 5, 0, true)], T0, isPot: true, mayRecord: true);
+        var pot = Assert.Single(engine.LedgerBeds);
+        engine.Retire(pot, T0.AddHours(1));
+
+        // Fresh resow at stage 0 (living) revives and rebases past the dead read.
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 49, 0, 0, true)], T0.AddHours(2), isPot: true, mayRecord: true);
+
+        Assert.Null(pot.RetiredAt);
+        Assert.False(pot.IsRetired);
+        Assert.Equal(49, pot.Latest!.SpeciesIndex);
+
+        // Also revives on stage 1..4 for a retired container whose old planting was empty.
+        pot.Rebase(RebaseReason.ReadsEmpty, T0.AddHours(3));
+        engine.Retire(pot, T0.AddHours(4));
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 49, 2, 0, true)], T0.AddHours(5), isPot: true, mayRecord: true);
+
+        Assert.Null(pot.RetiredAt);
+    }
+
+    [Fact] // an empty sighting, dead sighting, unknown species, or absent pot NEVER revives a retired container
+    public void EmptyDeadUnknownOrAbsentSightingsDoNotReviveRetiredContainer()
+    {
+        var engine = new CensusEngine(new LedgerStore());
+        var estate = new EstateKey(344, 24, 41);
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 49, 5, 0, true)], T0, isPot: true, mayRecord: true);
+        var pot = Assert.Single(engine.LedgerBeds);
+        var retiredAt = T0.AddHours(1);
+        engine.Retire(pot, retiredAt);
+
+        // Dead plant sighting (stage 5) keeps it retired.
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 49, GardenStage.Dead, 0, true)],
+            T0.AddHours(2), isPot: true, mayRecord: true);
+        Assert.Equal(retiredAt, pot.RetiredAt);
+
+        // Occupied with species 0 (unidentified) keeps it retired.
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 0, 1, 0, true)],
+            T0.AddHours(3), isPot: true, mayRecord: true);
+        Assert.Equal(retiredAt, pot.RetiredAt);
+
+        // Empty map sighting clears contents but keeps it retired.
+        engine.OnMapSighting(estate, 126, [new BedReading(0, 0, 0, 0, false)],
+            T0.AddHours(4), isPot: true, mayRecord: true);
+        Assert.Equal(retiredAt, pot.RetiredAt);
+        Assert.False(pot.HasPlanting);
+
+        // Re-plant then ReconcileAbsentPots -> contents clear, still retired.
+        Seed.Plant(pot, T0.AddHours(5), 49);
+        engine.Retire(pot, T0.AddHours(6));
+        engine.ReconcileAbsentPots(estate, presentKeys: [], at: T0.AddHours(7));
+        Assert.Equal(T0.AddHours(6), pot.RetiredAt);
+        Assert.False(pot.HasPlanting);
+    }
+
+    [Fact] // without record rights (unrostered estate), a sighting never un-retires
+    public void SightingWithoutMayRecordDoesNotReviveRetiredContainer()
+    {
+        var engine = new CensusEngine(new LedgerStore());
+        engine.Bind(Gardener, 0, 110);
+        var bed = TendedBed(engine, stage: 2);
+        engine.Retire(bed, T0.AddHours(1));
+
+        engine.OnMapSighting(Gardener, 110, [new BedReading(3, 0x41, 3, 0, true)], T0.AddHours(2), mayRecord: false);
+
+        Assert.Equal(T0.AddHours(1), bed.RetiredAt);
     }
 }

@@ -420,4 +420,36 @@ public class EstateNormalizationTests
         Assert.Equal(1313, patch!.MapKey);
         Assert.Equal(2, store.Beds.Count);
     }
+
+    [Fact] // rethink slice 13: Rekey, Combine, and TrimAt preserve RetiredAt
+    public void RetiredAtSurvivesRekeyCombineAndTrimAt()
+    {
+        // Rekey (interior pot moved to canonical exterior)
+        var rekeyStore = new LedgerStore();
+        rekeyStore.Estates.Add(Record(Outside, T0));
+        rekeyStore.Estates.Add(Record(Inside, T0));
+        var interiorPot = Bed(Inside, ordinal: 2, slot: 0, isPot: true, mapKey: 2);
+        interiorPot.RetiredAt = T0.AddHours(1);
+        rekeyStore.Beds.Add(interiorPot);
+
+        LedgerMigration.NormalizeEstates(rekeyStore);
+        Assert.Equal(T0.AddHours(1), Assert.Single(rekeyStore.Beds).RetiredAt);
+
+        // Combine + TrimAt (a merged fence after RetiredAt still preserves RetiredAt)
+        var combineStore = new LedgerStore();
+        combineStore.Estates.Add(Record(Outside, T0));
+        combineStore.Estates.Add(Record(Inside, T0));
+        var kept = Bed(Outside, ordinal: 2, slot: 0, isPot: true, mapKey: 2);
+        kept.RetiredAt = T0.AddHours(1);
+        var twin = Bed(Inside, ordinal: 2, slot: 0, isPot: true, mapKey: 2);
+        twin.RetiredAt = T0.AddHours(2);
+        twin.Rebase(RebaseReason.ReadsEmpty, T0.AddHours(5));
+        combineStore.Beds.Add(kept);
+        combineStore.Beds.Add(twin);
+
+        LedgerMigration.NormalizeEstates(combineStore);
+        var merged = Assert.Single(combineStore.Beds);
+        Assert.Equal(T0.AddHours(2), merged.RetiredAt);
+        Assert.Equal(T0.AddHours(5), merged.PlantingResetAt);
+    }
 }

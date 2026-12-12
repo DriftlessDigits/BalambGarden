@@ -10,6 +10,20 @@ public sealed record MigrationReport(
     public bool Changed => MergedRecords > 0;
 }
 
+/// <summary>Outcome of loading and migrating a ledger file on disk.</summary>
+public sealed record LedgerLoadReport(
+    int? MigratedFromVersion,
+    string? BackupPath,
+    int FoldedRings,
+    int RenamedFences,
+    MigrationReport Normalization,
+    string? ParkedPath,
+    string? LoadError,
+    string? SaveError)
+{
+    public bool Migrated => MigratedFromVersion is not null;
+}
+
 /// <summary>Repairs ledgers written before estate identity was the physical plot.
 ///
 /// The bug (live receipt, 08-15): EstateSensor keyed on ClientState.TerritoryType, so a
@@ -25,6 +39,70 @@ public sealed record MigrationReport(
 /// roster look tidy.</summary>
 public static class LedgerMigration
 {
+    /// <summary>Loads the ledger at <paramref name="ledgerPath"/>, parking an unreadable file beside
+    /// itself, copying an older ledger to <c>&lt;path&gt;.pre-v&lt;CurrentVersion&gt;.bak</c> (if
+    /// absent) before migrating, normalizing split estates, and saving back when anything changed.</summary>
+    public static LedgerStore LoadAndMigrate(
+        string ledgerPath, out LedgerLoadReport report, DateTimeOffset? utcNow = null)
+    {
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var ledger = new LedgerStore();
+        string? parkedPath = null;
+        string? loadError = null;
+
+        if (File.Exists(ledgerPath))
+        {
+            try
+            {
+                ledger = LedgerStore.FromJson(File.ReadAllText(ledgerPath));
+            }
+            catch (Exception ex)
+            {
+                parkedPath = ledgerPath + $".unreadable-{now.UtcDateTime:yyyyMMdd-HHmmss}";
+                File.Move(ledgerPath, parkedPath);
+                loadError = ex.Message;
+            }
+        }
+
+        int? migratedFrom = null;
+        string? backupPath = null;
+        var folded = 0;
+        var renamed = 0;
+        if (ledger.Version < LedgerStore.CurrentVersion)
+        {
+            migratedFrom = ledger.Version;
+            var backup = ledgerPath + $".pre-v{LedgerStore.CurrentVersion}.bak";
+            if (File.Exists(ledgerPath) && !File.Exists(backup))
+            {
+                File.Copy(ledgerPath, backup);
+                backupPath = backup;
+            }
+            if (migratedFrom < 3)
+                folded = FoldLegacyRings(ledger);
+            if (migratedFrom < 4)
+                renamed = RenameFenceFields(ledger);
+            ledger.Version = LedgerStore.CurrentVersion;
+        }
+
+        var normalization = NormalizeEstates(ledger);
+        string? saveError = null;
+        if (normalization.Changed || migratedFrom is not null)
+        {
+            try
+            {
+                File.WriteAllText(ledgerPath, ledger.ToJson());
+            }
+            catch (Exception ex)
+            {
+                saveError = ex.Message;
+            }
+        }
+
+        report = new LedgerLoadReport(
+            migratedFrom, backupPath, folded, renamed, normalization, parkedPath, loadError, saveError);
+        return ledger;
+    }
+
     public static MigrationReport NormalizeEstates(LedgerStore store)
     {
         var notes = new List<string>();
@@ -193,6 +271,7 @@ public static class LedgerMigration
             WiltSeenAt = bed.WiltSeenAt,
             SeenFineAt = bed.SeenFineAt,
             PlantingResetAt = bed.PlantingResetAt, PlantingResetReason = bed.PlantingResetReason,
+            RetiredAt = bed.RetiredAt,
             LegacyRing = bed.LegacyRing,
         };
         foreach (var (stage, seen) in bed.StageSeen)
@@ -226,6 +305,7 @@ public static class LedgerMigration
             WiltSeenAt = Newer(keep.WiltSeenAt, other.WiltSeenAt) is { } wilt && !(newerTend.LastTended > wilt) ? wilt : null,
             SeenFineAt = Newer(keep.SeenFineAt, other.SeenFineAt),
             PlantingResetAt = newerReset.PlantingResetAt, PlantingResetReason = newerReset.PlantingResetReason,
+            RetiredAt = Newer(keep.RetiredAt, other.RetiredAt),
         };
         foreach (var (stage, seen) in keep.StageSeen.Concat(other.StageSeen))
             combined.StageSeen[stage] = combined.StageSeen.TryGetValue(stage, out var have)
@@ -250,6 +330,7 @@ public static class LedgerMigration
         if (bed.LastTended is { } t && t <= fence) { bed.LastTended = null; bed.LastTendedBy = null; bed.LastTendedSpecies = 0; }
         if (bed.WiltSeenAt is { } w && w <= fence) bed.WiltSeenAt = null;
         if (bed.SeenFineAt is { } f && f <= fence) bed.SeenFineAt = null;
+        // RetiredAt is container-level state, never planting evidence - TrimAt preserves it.
     }
 
     private static DateTimeOffset? Newer(DateTimeOffset? a, DateTimeOffset? b)

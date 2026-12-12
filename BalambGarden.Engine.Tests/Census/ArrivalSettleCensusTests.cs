@@ -8,22 +8,20 @@ using Xunit;
 
 namespace BalambGarden.Engine.Tests.Census;
 
-/// <summary>Rethink slice 25 at the census and the board: a re-read is an ordinary map read, so what
-/// it finds lands the way the arrival read's would, and the Garden tab shows it. The bytes are the
-/// game's own (Recon capture 2026-11-11 19:27:58, `Bench out/pot131-capture-1927.txt`); the stale
-/// stage-3 entry is BUILT from the ledger's stage-3 sighting of pot 131 (no raw bytes exist for the
-/// 19:24:59 read): the same entry with stage 3 in byte 2, and byte 4 as the ripe read had it.</summary>
-public class RoomRereadCensusTests
+/// <summary>
+/// Arrival settle and ~3s post-chat disposal re-read at the census and garden board seams
+/// (migrated from RoomRereadCensusTests for the single 5s arrival settle).
+/// </summary>
+public class ArrivalSettleCensusTests
 {
     private static readonly DomainTables T = DomainTables.Load();
     private const ushort Onion = 50;    // Data/SpeciesIndex.json, 0x32
     private const ushort Krakka = 49;   // 0x31
 
-    private static readonly EstateKey House = new(340, 11, 57);   // the FC Estate's house (yard and rooms share it)
+    private static readonly EstateKey House = new(340, 11, 57);
     private static readonly EstateKey FcRoom = new(340, 11, 57, 7);
 
-    private static readonly DateTimeOffset Arrival = DateTimeOffset.Parse("2026-11-12T01:24:59Z");   // 19:24:59 local
-    private static readonly DateTimeOffset Reread = Arrival.AddSeconds(15);
+    private static readonly DateTimeOffset Arrival = DateTimeOffset.Parse("2026-11-12T01:24:59Z");
 
     /// <summary>Pot 131 on the game's map at 19:27:58, verbatim.</summary>
     private const string Pot131Ripe =
@@ -33,8 +31,6 @@ public class RoomRereadCensusTests
     /// <summary>The same entry one stage behind (built: byte 2 = 03).</summary>
     private static readonly string Pot131Stale = "32 00 03" + Pot131Ripe[8..];
 
-    /// <summary>A dead Krakka pot: the dead onion pots' entry of 2026-11-10 18:50:42 (`32 00 05 00 02`) with
-    /// Krakka's species (built), and a cleared pot's entry: every byte zero (the map zeroes in place).</summary>
     private static readonly string KrakkaDead = "31 00 05 00 02" + Pot131Ripe[14..];
     private static readonly string Zeroed = string.Join(" ", Enumerable.Repeat("00", 48));
 
@@ -44,9 +40,8 @@ public class RoomRereadCensusTests
     private readonly LedgerStore store = new();
     private readonly CensusEngine census;
 
-    public RoomRereadCensusTests() => census = new CensusEngine(store);
+    public ArrivalSettleCensusTests() => census = new CensusEngine(store);
 
-    /// <summary>One census read of a room, the way the pump's read passes each pot in.</summary>
     private int Read(EstateKey estate, DateTimeOffset at, IReadOnlyDictionary<int, PotReading> room,
         List<SightingChange>? changes = null, List<RebaseEvent>? rebases = null)
         => room.Sum(kv => census.OnMapSighting(estate, kv.Key,
@@ -55,14 +50,13 @@ public class RoomRereadCensusTests
 
     private ClaimedBed Pot(EstateKey estate, int key) => store.Beds.Single(b => b.Estate == estate && b.IsPot && b.MapKey == key);
 
-    private VisitCard Card(EstateKey estate, DateTimeOffset now, IReadOnlyDictionary<int, PotReading> live)
+    private VisitCard Card(EstateKey estate, DateTimeOffset now, IReadOnlyDictionary<int, PotReading> live, ArrivalSettle? settle = null)
         => Assert.Single(GardenBoard.Cards([new EstateRecord { Key = estate, Nickname = "FC Estate" }], store.Beds,
-            new AccessRoster([new RosterEstate(estate, "test")]), T, now, new Standing(estate, Inside: true, live)));
+            new AccessRoster([new RosterEstate(estate, "test")]), T, now, new Standing(estate, Inside: true, live),
+            settle is null ? null : settle.Holds));
 
     private static ContainerCell Cell(VisitCard card, int key) => card.Patches.Single(p => p.IsPots).Cells.Single(c => c.Position == key);
 
-    /// <summary>Pot 131 as the ledger held it walking in: sown 2026-11-01 23:57:05Z by a household hand
-    /// (onion 240h: ripe 2026-11-11 23:57Z), watered 2026-11-11 01:43:20Z, stage 3 seen since 11-08.</summary>
     private void Pot131AsRecorded()
     {
         var pot = new ClaimedBed { Estate = House, MapKey = 131, PatchOrdinal = 131, BedSlot = 0, IsPot = true };
@@ -81,33 +75,39 @@ public class RoomRereadCensusTests
     }
 
     [Fact]
-    public void AReReadAfterAStaleArrivalReadRecordsPot131RipeAndTheCardShowsIt()
+    public void ArrivalSettleAtTwoSecondsRecordsPot131RipeAndClearsByClock()
     {
         Pot131AsRecorded();
+        var inside = new RoomSide(House, Inside: true);
+        var settle = new ArrivalSettle(T);
+
         var stale = new Dictionary<int, PotReading> { [131] = Decode(Pot131Stale) };
         Read(House, Arrival, stale);
-        var before = Card(House, Arrival, stale);
+        settle.Arrived(inside, [Pot(House, 131)], Arrival, indoor: stale);
+        var before = Card(House, Arrival, stale, settle);
 
+        // On arrival: held by the clock's ripe (ByClock = true) while raw read lagged at stage 3
+        Assert.Equal(ContainerLook.Ripe, Cell(before, 131).Look);
+        Assert.True(Cell(before, 131).ByClock);
+
+        var twoSec = Arrival.AddSeconds(2);
         var ripe = new Dictionary<int, PotReading> { [131] = Decode(Pot131Ripe) };
         var changes = new List<SightingChange>();
-        Read(House, Reread, ripe, changes);
-        var after = Card(House, Reread, ripe);
+        Read(House, twoSec, ripe, changes);
+        var settleOut = settle.Check(inside, [Pot(House, 131)], twoSec, indoor: ripe);
+        var after = Card(House, twoSec, ripe, settle);
 
-        // Walking in: the stale read stands, the pot is not ripe (the bug the player saw: "the mod just shows 2").
-        Assert.NotEqual(ContainerLook.Ripe, Cell(before, 131).Look);
-        Assert.Equal(0, before.RipeNow);
-        // The re-read: the record's newest read is ripe, the household hears it, the card shows it.
-        Assert.Equal(new Observation(Reread, Onion, 4, ObservationSource.MapSighting), Pot(House, 131).Latest);
+        Assert.Equal(new Observation(twoSec, Onion, 4, ObservationSource.MapSighting), Pot(House, 131).Latest);
         Assert.Equal([new SightingChange(131, 0, SyncKind.Ripe, Onion, 4)], changes);
         Assert.Equal(ContainerLook.Ripe, Cell(after, 131).Look);
+        Assert.False(Cell(after, 131).ByClock);
         Assert.Equal(1, after.RipeNow);
-        Assert.Equal(1, after.Harvest);
+        Assert.Equal(["arrival settle at Ward 12 Plot 58: pot (key 131): stage 3 -> 4 at 2s"], settleOut.ChangeLogs);
     }
 
-    private static readonly DateTimeOffset SeenDead = DateTimeOffset.Parse("2026-11-12T01:32:00Z");   // 19:32:00 local, the arrival read
+    private static readonly DateTimeOffset SeenDead = DateTimeOffset.Parse("2026-11-12T01:32:00Z");
     private static readonly DateTimeOffset Disposed = DateTimeOffset.Parse("2026-11-12T01:33:10Z");
 
-    /// <summary>The FC Room's two Krakka pots as the 19:32:00 arrival read left them: sown 2026-11-07, dead.</summary>
     private Dictionary<int, PotReading> TwoDeadPots()
     {
         foreach (var key in new[] { 0, 1 })
@@ -123,45 +123,62 @@ public class RoomRereadCensusTests
     }
 
     [Fact]
-    public void AReReadAfterAHandDisposalEmptiesTheDeadPotAndTheCardCountsItToReplant()
+    public void PostChatThreeSecondRereadAfterHandDisposalEmptiesDeadPot()
     {
         var dead = TwoDeadPots();
         Assert.Equal(2, Card(FcRoom, SeenDead, dead).Dead.Total);
 
+        var side = new RoomSide(FcRoom, Inside: true);
+        var settle = new ArrivalSettle(T);
+        settle.NoteGardenLine(side, Disposed);
+        Assert.True(settle.DueDispose(side, Disposed.AddSeconds(3)));
+
         var oneCleared = new Dictionary<int, PotReading> { [0] = Decode(Zeroed), [1] = Decode(KrakkaDead) };
         var rebases = new List<RebaseEvent>();
-        Read(FcRoom, Disposed.AddSeconds(2), oneCleared, rebases: rebases);
-        var card = Card(FcRoom, Disposed.AddSeconds(2), oneCleared);
+        var at = Disposed.AddSeconds(3);
+        Read(FcRoom, at, oneCleared, rebases: rebases);
+        settle.ConsumeDispose();
+        var card = Card(FcRoom, at, oneCleared, settle);
 
         var reset = Assert.Single(rebases);
         Assert.Equal(RebaseReason.ReadsEmpty, reset.Reason);
         Assert.Null(Pot(FcRoom, 0).Latest);
         Assert.Equal(ContainerLook.Empty, Cell(card, 0).Look);
         Assert.Equal(ContainerLook.Dead, Cell(card, 1).Look);
-        Assert.Equal(2, card.Replant);            // the emptied and the dead
         Assert.Equal(1, card.Dead.Total);
-    }
-
-    [Fact] // the 19:32 scene: both dead pots disposed of by hand, the card shown until he left and came back
-    public void AReReadAfterBothDisposalsEmptiesBothAndTheRoomLeavesTheGardenTab()
-    {
-        TwoDeadPots();
-
-        var cleared = new Dictionary<int, PotReading> { [0] = Decode(Zeroed), [1] = Decode(Zeroed) };
-        var rebases = new List<RebaseEvent>();
-        Read(FcRoom, Disposed.AddSeconds(2), cleared, rebases: rebases);
-        var cards = GardenBoard.Cards([new EstateRecord { Key = FcRoom, Nickname = "FC Room" }], store.Beds,
-            new AccessRoster([new RosterEstate(FcRoom, "test")]), T, Disposed.AddSeconds(2),
-            new Standing(FcRoom, Inside: true, cleared));
-
-        Assert.Equal([RebaseReason.ReadsEmpty, RebaseReason.ReadsEmpty], rebases.Select(r => r.Reason));
-        Assert.Empty(cards);                      // nothing planted there now: no card (spec ruling 5)
+        Assert.Equal(["pot (key 0): emptied"], ArrivalSettle.Changes(dead, oneCleared));
     }
 
     [Fact]
-    public void AReReadSaysWhatChangedOnThePots()
+    public void PostChatThreeSecondRereadAfterBothDisposalsEmptiesBothAndKeepsEmptyHereCardWhileInside()
     {
-        // Keys go in highest first: the lines must come out by key, lowest first.
+        TwoDeadPots();
+        var side = new RoomSide(FcRoom, Inside: true);
+        var settle = new ArrivalSettle(T);
+        settle.NoteGardenLine(side, Disposed);
+        Assert.True(settle.DueDispose(side, Disposed.AddSeconds(3)));
+
+        var cleared = new Dictionary<int, PotReading> { [0] = Decode(Zeroed), [1] = Decode(Zeroed) };
+        var rebases = new List<RebaseEvent>();
+        var at = Disposed.AddSeconds(3);
+        Read(FcRoom, at, cleared, rebases: rebases);
+        settle.ConsumeDispose();
+
+        var estates = new[] { new EstateRecord { Key = FcRoom, Nickname = "FC Room" } };
+        var roster = new AccessRoster([new RosterEstate(FcRoom, "test")]);
+        var inside = GardenBoard.Cards(estates, store.Beds, roster, T, at,
+            new Standing(FcRoom, Inside: true, cleared), settle.Holds);
+        var away = GardenBoard.Cards(estates, store.Beds, roster, T, at);
+
+        Assert.Equal([RebaseReason.ReadsEmpty, RebaseReason.ReadsEmpty], rebases.Select(r => r.Reason));
+        var hereCard = Assert.Single(inside);
+        Assert.Equal([ContainerLook.Empty, ContainerLook.Empty], hereCard.Patches.Single().Cells.Select(c => c.Look));
+        Assert.Empty(away);
+    }
+
+    [Fact]
+    public void ChangesReportsPotDiffsLowestKeyFirstAndNothingWhenUnchanged()
+    {
         var before = new Dictionary<int, PotReading>
         {
             [392] = Decode("32 00 04 00 01" + Pot131Ripe[14..]),
@@ -180,20 +197,15 @@ public class RoomRereadCensusTests
         Assert.Equal(
             ["pot (key 0): emptied", "pot (key 5): now species 50 at stage 1", "pot (key 7): gone from the map",
              "pot (key 131): stage 3 -> 4", "pot (key 392): wilt byte 1 -> 0"],
-            RoomReread.Changes(before, after));
-    }
+            ArrivalSettle.Changes(before, after));
 
-    [Fact]
-    public void AReReadThatFindsTheSameRoomSaysNothing()
-    {
         var room = new Dictionary<int, PotReading> { [131] = Decode(Pot131Ripe), [0] = Decode(Zeroed) };
         var same = new Dictionary<int, PotReading> { [131] = Decode(Pot131Ripe), [0] = Decode(Zeroed) };
-
-        Assert.Empty(RoomReread.Changes(room, same));
+        Assert.Empty(ArrivalSettle.Changes(room, same));
     }
 
     [Fact]
-    public void AReReadSaysWhatChangedInTheBeds()
+    public void ChangesReportsBedDiffsByMapKeyAndSlot()
     {
         IReadOnlyList<BedReading> Patch(byte stage3, bool occupied7)
             => Enumerable.Range(0, 8).Select(slot => slot switch
@@ -206,6 +218,68 @@ public class RoomRereadCensusTests
         var after = new Dictionary<int, IReadOnlyList<BedReading>> { [1313] = Patch(3, occupied7: false) };
 
         Assert.Equal(["map key 1293: gone from the map", "map key 1313 bed 3: stage 2 -> 3", "map key 1313 bed 7: emptied"],
-            RoomReread.Changes(before, after));
+            ArrivalSettle.Changes(before, after));
+    }
+
+    [Fact]
+    public void GuardedEmptyOutdoorReadSkipsRebaseWhileChainSowSettles()
+    {
+        census.Bind(House, patchOrdinal: 0, mapKey: 1313);
+        var bed = new ClaimedBed { Estate = House, MapKey = 1313, PatchOrdinal = 0, BedSlot = 2 };
+        store.Beds.Add(bed);
+        var sownAt = Arrival.AddSeconds(1);
+        bed.Plant(sownAt, Krakka, 0, Hand.Own, out _);
+
+        var rebases = new List<RebaseEvent>();
+        var awaiting = true;
+        census.OnMapSighting(House, 1313, [new BedReading(2, 0, 0, 0, false)], Arrival.AddSeconds(2),
+            mayRecord: true, rebases: rebases, awaitingSowSlot: slot => awaiting && slot == 2);
+
+        Assert.Empty(rebases);
+        Assert.Equal(sownAt, bed.PlantedAt);
+
+        awaiting = false;
+        census.OnMapSighting(House, 1313, [new BedReading(2, 0, 0, 0, false)], Arrival.AddSeconds(5),
+            mayRecord: true, rebases: rebases, awaitingSowSlot: slot => awaiting && slot == 2);
+
+        var reset = Assert.Single(rebases);
+        Assert.Equal(RebaseReason.ReadsEmpty, reset.Reason);
+        Assert.Null(bed.PlantedAt);
+    }
+
+    [Fact]
+    public void GuardedWiltReadInsideWaterLagKeepsPotCleanUntilLagPasses()
+    {
+        var pot = new ClaimedBed { Estate = House, MapKey = 131, PatchOrdinal = 131, BedSlot = 0, IsPot = true };
+        store.Beds.Add(pot);
+        census.Bind(House, 131, 131, isPot: true);
+        pot.Sight(Arrival, Onion, 2, ObservationSource.MapSighting);
+        pot.SightWilt(Arrival, wilting: true, stage: 2);
+
+        var wateredAt = Arrival.AddSeconds(1);
+        pot.Tend(wateredAt, Hand.Own, Onion);
+        Assert.Null(pot.WiltSeenAt);
+
+        // Guarded settle read 3s after watering still sees wilt=1 -> skipped, while Latest advances
+        var duringLag = wateredAt.AddSeconds(3);
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 1 }], duringLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Null(pot.WiltSeenAt);
+        Assert.Equal(3, pot.Latest!.Stage);
+
+        // Guarded clear read (wilt=0) 3s after watering still stamps SeenFineAt cleanly
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 0 }], duringLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Null(pot.WiltSeenAt);
+        Assert.Equal(duringLag, pot.SeenFineAt);
+
+        // Guarded wilting read 15s after watering (>= PotWiltLag) stamps WiltSeenAt normally
+        var afterLag = wateredAt.AddSeconds(15);
+        census.OnMapSighting(House, 131,
+            [new BedReading(0, Onion, 3, 0, true) { Wilt = 1 }], afterLag,
+            isPot: true, mayRecord: true, guardWiltLag: true);
+        Assert.Equal(afterLag, pot.WiltSeenAt);
     }
 }

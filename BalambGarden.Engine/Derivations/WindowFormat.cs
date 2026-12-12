@@ -1,4 +1,5 @@
 using System.Globalization;
+using BalambGarden.Engine.Domain;
 using BalambGarden.Engine.Ledger;
 
 namespace BalambGarden.Engine.Derivations;
@@ -88,8 +89,8 @@ public static class WindowFormat
     /// not spoken as if it were still coming ("Sat night - Wed morning" with Sat gone
     /// reads like a claim about the past). Only the SPOKEN phrase clamps - the hover keeps
     /// <see cref="Range"/>'s raw math, so the model's actual window is always one hover
-    /// away. A latest on the reader's own day drops its day name; a window entirely
-    /// behind now has no future edge left to speak.</summary>
+    /// away. A latest on the reader's own day uses "by tonight" / "by this ..."; a window
+    /// entirely behind now says "any time now".</summary>
     public static string Coarse(DateTimeOffset earliest, DateTimeOffset latest, DateTimeOffset now)
     {
         if (now < earliest)
@@ -97,8 +98,12 @@ public static class WindowFormat
         if (now >= latest)
             return "any time now";
 
-        var day = latest.Date == now.Date ? "" : latest.ToString("ddd ", CultureInfo.InvariantCulture);
-        return $"any time now, by {day}{DayPart(latest)}";
+        if (latest.Date == now.Date)
+        {
+            var part = DayPart(latest);
+            return part is "evening" or "night" ? "by tonight" : $"by this {part}";
+        }
+        return $"by {latest.ToString("ddd ", CultureInfo.InvariantCulture)}{DayPart(latest)}";
     }
 
     /// <summary>The small hours are "early morning", never a "night" that reads as the
@@ -157,11 +162,14 @@ public static class WindowFormat
         if (abs < TimeSpan.FromMinutes(1))
             return "now";
         var over = span < TimeSpan.Zero;
-        var text = abs.TotalDays >= 1 ? $"{(int)abs.TotalDays}d {abs.Hours}h"
-            : abs.TotalHours >= 1 ? over ? $"{(int)abs.TotalHours}h" : $"{(int)abs.TotalHours}h {abs.Minutes}m"
-            : $"{abs.Minutes}m";
+        var text = DurationText(abs, includeMinutesWithHours: !over);
         return over ? $"{text} over" : $"in {text}";
     }
+
+    private static string DurationText(TimeSpan abs, bool includeMinutesWithHours = true)
+        => abs.TotalDays >= 1 ? $"{(int)abs.TotalDays}d {abs.Hours}h"
+            : abs.TotalHours >= 1 ? includeMinutesWithHours ? $"{(int)abs.TotalHours}h {abs.Minutes}m" : $"{(int)abs.TotalHours}h"
+            : $"{abs.Minutes}m";
 
     /// <summary>The water state as a word. "-" means the state makes no claim for this row
     /// (pot wilt is unverified - the twins labs will say; until then pots assert nothing);
@@ -187,37 +195,118 @@ public static class WindowFormat
         _ => null,
     };
 
-    /// <summary>A bed's water state in its hover, said with what it means: water soon, wilting, or
-    /// dying with when it withers (<paramref name="diesAt"/>; once that has passed, that it may
-    /// already be lost). Null where the bed asks nothing. Caller converts both instants to local
-    /// time.</summary>
-    public static string? ThirstLine(ContainerLook look, DateTimeOffset? diesAt, DateTimeOffset now, bool byClock = false)
+    /// <summary>Compact 1-3 line hover for a bed or pot square (simplification ruling 1):
+    /// line 1 names crop, container, and stage while growing; line 2 states water status or
+    /// deadline when applicable; line 3 states ripe time (adding "(estimated)" only when uncertain).
+    /// Simple states stay 1-2 lines.</summary>
+    public static string CellHover(ContainerCell cell, bool isPot, string cropName, DateTimeOffset now,
+        TimeZoneInfo? zone = null)
     {
-        var said = byClock ? " by the clock" : "";
-        return look switch
+        DateTimeOffset Local(DateTimeOffset t) => zone is null ? t.ToOffset(now.Offset) : TimeZoneInfo.ConvertTime(t, zone);
+
+        var name = isPot ? "Pot" : $"Bed {cell.Position + 1}";
+        switch (cell.Look)
         {
-            ContainerLook.WaterSoon => "water soon: past three quarters of its wilt hours",
-            ContainerLook.Wilting => $"wilting{said}: past its wilt hours",
-            ContainerLook.Dying => diesAt is { } dies && dies > now
-                ? $"dying{said}: withers ~{Clock(dies, withDay: true)} unless watered"
-                : $"dying{said}: past its wither hours - it may already be lost",
-            _ => null,
-        };
+            case ContainerLook.Unclaimed:
+                return $"{name} · Nothing recorded";
+            case ContainerLook.Unread:
+                return $"{name} · Contents not read yet";
+            case ContainerLook.Empty:
+                return $"{name} · Empty";
+            case ContainerLook.ReadsEmpty:
+                return $"{name} · Reads empty";
+            case ContainerLook.Dead:
+                return $"{cropName} · {name}\n{(cell.ByClock ? "Dead (by clock)" : "Dead")} · clear to replant";
+            case ContainerLook.Ripe:
+                return $"{cropName} · {name}\n{(cell.ByClock ? "Ripe (by clock)" : "Ripe")}";
+        }
+
+        var localNow = Local(now);
+        var lines = new List<string>(3) { $"{cropName} · {name} · stage {cell.Stage}" };
+
+        if (CellWaterLine(cell, localNow, Local) is { } waterLine)
+            lines.Add(waterLine);
+
+        if (cell.Ripe is { } ripe)
+        {
+            var suffix = ripe.Provenance == Provenance.Anchored ? "" : " (estimated)";
+            lines.Add($"Ripe ~{Range(Local(ripe.Earliest), Local(ripe.Latest))}{suffix}");
+        }
+
+        return string.Join("\n", lines);
     }
 
-    /// <summary>A plant wilting by the clock: when its red "dying" half begins ("dying from ~7:31 am
-    /// if not watered"). The day is said when it is not today. Caller converts both to local time.</summary>
-    public static string DyingFrom(DateTimeOffset at, DateTimeOffset now)
-        => $"dying from ~{Clock(at, withDay: at.Date != now.Date)} if not watered";
+    /// <summary>Unified hover for a card's ripe line: lists every ripening crop on the card with its
+    /// exact local clock range, tagging bracketed/estimated windows and only marking "(pot)" when the
+    /// same crop is also growing in beds on the card.</summary>
+    public static string RipeHover(IReadOnlyList<RipeGroup> groups, Func<ushort, string> speciesName,
+        DateTimeOffset now, TimeZoneInfo? zone = null)
+    {
+        DateTimeOffset Local(DateTimeOffset t) => zone is null ? t.ToOffset(now.Offset) : TimeZoneInfo.ConvertTime(t, zone);
+        var bedSpecies = groups.Where(g => !g.IsPots).SelectMany(g => g.Crops).Select(c => c.Species).ToHashSet();
+        var lines = new List<string>();
+        foreach (var group in groups)
+        {
+            foreach (var crop in group.Crops)
+            {
+                var name = speciesName(crop.Species);
+                if (group.IsPots && bedSpecies.Contains(crop.Species))
+                    name += " (pot)";
+                var suffix = crop.Window.Provenance switch
+                {
+                    Provenance.Anchored => "",
+                    Provenance.Bracketed => " (bracketed)",
+                    _ => " (estimated)",
+                };
+                lines.Add($"{name} · {Range(Local(crop.Window.Earliest), Local(crop.Window.Latest))}{suffix}");
+            }
+        }
+        return string.Join("\n", lines);
+    }
 
-    /// <summary>A cell the clock alone holds ripe (spec ruling 24): since when, from what, and the
-    /// newest read it outranks. "ripe by the clock since ~3:18 pm" / "sown Sat 2:18 pm, 120 h to
-    /// grow" / "last read stage 3, Wed 7:23 pm". Caller converts every instant to local time.</summary>
-    public static string RipeByClock(DateTimeOffset since, DateTimeOffset sown, int growHours, byte stage,
-        DateTimeOffset readAt, DateTimeOffset now)
-        => $"ripe by the clock since ~{Clock(since, withDay: since.Date != now.Date)}\n"
-           + $"sown {Clock(sown, withDay: true)}, {growHours} h to grow\n"
-           + $"last read stage {stage}, {Clock(readAt, withDay: true)}";
+    private static string? CellWaterLine(ContainerCell cell, DateTimeOffset localNow, Func<DateTimeOffset, DateTimeOffset> local)
+    {
+        if (cell.SeenFineAt is { } seenFine)
+            return $"{(cell.Look == ContainerLook.Dying ? "Dying" : "Water soon")} · seen fine {Ago(local(seenFine), localNow)}";
+
+        switch (cell.Look)
+        {
+            case ContainerLook.Dying:
+                return cell.DiesAt is { } dies && local(dies) > localNow
+                    ? $"Dying · dies ~{Clock(local(dies), withDay: true)}"
+                    : cell.DiesAt is not null ? "Dying · may already be lost" : "Dying · water now";
+            case ContainerLook.Wilting:
+                if (cell.WiltShown && (cell.WaterBy is null || local(cell.WaterBy.Value) > localNow))
+                    return cell.WiltSeenAt is { } seen ? $"Wilting · seen {Ago(local(seen), localNow)}" : "Wilting · water now";
+                if (cell.DiesAt is { } wiltDies)
+                    return local(wiltDies) > localNow
+                        ? $"Wilting · dies ~{Clock(local(wiltDies), withDay: true)}"
+                        : "Wilting · may already be lost";
+                return "Wilting · water now";
+            case ContainerLook.WaterSoon:
+                if (cell.WaterBy is not { } soonBy)
+                    return "Water soon";
+                var soonRem = local(soonBy) - localNow;
+                return soonRem >= TimeSpan.FromMinutes(1)
+                    ? $"Water soon · by {Clock(local(soonBy), withDay: true)} ({DurationText(soonRem)})"
+                    : "Water soon · water now";
+            case ContainerLook.Growing:
+                if (cell.WaterBy is { } by)
+                {
+                    var rem = local(by) - localNow;
+                    return rem >= TimeSpan.FromMinutes(1)
+                        ? $"Water by {Clock(local(by), withDay: true)} ({DurationText(rem)})"
+                        : "Water now";
+                }
+                if (cell.OutlivedClock)
+                    return "Outlived clock · no deadline";
+                if (cell.NeverWilts)
+                    return "Never wilts";
+                return "No watering or sowing recorded";
+            default:
+                return null;
+        }
+    }
 
     /// <summary>A ripe-now mark's label on the lane: "Krakka Root ripe now", "Mirror Apple ripe by the clock".</summary>
     public static string LaneRipeLabel(string who, bool byClock) => $"{who} {(byClock ? "ripe by the clock" : "ripe now")}";
@@ -226,34 +315,6 @@ public static class WindowFormat
     /// "Mirror Apple: ripe by the clock - harvest any time".</summary>
     public static string LaneRipeHover(string crops, bool byClock)
         => $"{crops}: {(byClock ? "ripe by the clock" : "seen ripe")} - harvest any time";
-
-    /// <summary>A cell seen ripe: "ripe now (seen Wed 7:23 pm)". Caller converts to local time.</summary>
-    public static string SeenRipe(DateTimeOffset seenAt) => $"ripe now (seen {Clock(seenAt, withDay: true)})";
-
-    /// <summary>A plant the clock alone holds dead (spec ruling 24): "Pot 208: Thavnairian Onion" /
-    /// "dead by the clock since Fri 7:31 pm" / "last watered Wed 7:31 pm" (or "no watering recorded").
-    /// Caller converts every instant to local time.</summary>
-    public static string DeadByClockHover(string name, string crop, DateTimeOffset since, DateTimeOffset? lastTended)
-        => $"{name}: {crop}\ndead by the clock since {Clock(since, withDay: true)}\n"
-           + (lastTended is { } tended ? $"last watered {Clock(tended, withDay: true)}" : "no watering recorded");
-
-    /// <summary>A bed read alive after its clock's death time: a watering went unrecorded, so no
-    /// deadline until one is.</summary>
-    public const string OutlivedClock = "no watering recorded since it outlived its clock - no deadline";
-
-    /// <summary>The harvest chip's hover: what is ripe now, seen and by the clock, and the rest
-    /// ("15 seen ripe, 12 ripe by the clock; the rest may ripen within 24h"). <paramref name="ripeNow"/>
-    /// counts both.</summary>
-    public static string HarvestDue(int ripeNow, int byClock, string span)
-    {
-        var seen = ripeNow - byClock;
-        var parts = new[]
-        {
-            seen > 0 ? $"{seen} seen ripe" : null,
-            byClock > 0 ? $"{byClock} ripe by the clock" : null,
-        }.OfType<string>().ToList();
-        return parts.Count > 0 ? $"{string.Join(", ", parts)}; the rest may ripen within {span}" : $"may ripen within {span}";
-    }
 
     /// <summary>A card's pot-wilting note (spec ruling 4, rethink slice 19). On the live read in the
     /// room (<paramref name="seenAt"/> null) it says "water now"; away it says when the game last
@@ -284,107 +345,22 @@ public static class WindowFormat
             : null;
 
     /// <summary>The water bar's hover: whose clock it is and where it starts. "A pot: sown 1d ago, no
-    /// watering recorded", "A bed in patch 1: watered 20h ago", and on the seen-fine floor "A pot:
-    /// seen fine 10m ago" (never "watered": a bound, not a receipt).</summary>
-    public static string WaterFrom(ContainerCount count, bool fromSowing, DateTimeOffset from, DateTimeOffset now,
-        bool seenFine = false)
+    /// watering recorded", "A bed in patch 1: watered 20h ago".</summary>
+    public static string WaterFrom(ContainerCount count, bool fromSowing, DateTimeOffset from, DateTimeOffset now)
         => $"{Capital(Containers(count))}: "
-           + (seenFine ? SeenFine(from, now)
-               : fromSowing ? $"sown {Ago(from, now)}, no watering recorded" : $"watered {Ago(from, now)}");
-
-    /// <summary>When the room last showed a pot fine (rethink slice 21, spec ruling 23): "seen fine 10m ago".</summary>
-    public static string SeenFine(DateTimeOffset at, DateTimeOffset now) => $"seen fine {Ago(at, now)}";
-
-    /// <summary>A pot cell's clock line on the seen-fine floor: what the clock rests on, and what the
-    /// plugin recorded under it. "seen fine 10m ago - no watering recorded", "seen fine 10m ago -
-    /// last watering recorded 2d ago".</summary>
-    public static string SeenFineClock(DateTimeOffset seenFine, DateTimeOffset? lastTended, DateTimeOffset now)
-        => $"{SeenFine(seenFine, now)} - "
-           + (lastTended is { } tended ? $"last watering recorded {Ago(tended, now)}" : "no watering recorded");
-
-    /// <summary>The headline of a card whose deadline rests on the seen-fine floor: the act, since
-    /// the deadline is the look itself (ruled 2026-11-10: "best thing to do is rewater to be safe").</summary>
-    public const string WaterToBeSafe = "water to be safe";
-
-    /// <summary>A pot cell's water line on the seen-fine floor, in place of "water soon: past three
-    /// quarters of its wilt hours".</summary>
-    public const string MayWiltLine = "may wilt any time - water to be safe";
-
-    /// <summary>A pot cell's water line on the seen-fine floor from its dying point, the earliest it
-    /// could be dying.</summary>
-    public const string MayBeDyingLine = "may be dying - water now";
-
-    /// <summary>A pot cell's water line on the seen-fine floor: <see cref="MayBeDyingLine"/> from the
-    /// floor's dying point, else <see cref="MayWiltLine"/> (its wilting band, or the room's live read
-    /// showing it fine).</summary>
-    public static string SeenFineThirstLine(ContainerLook look)
-        => look == ContainerLook.Dying ? MayBeDyingLine : MayWiltLine;
-
-    /// <summary>The card's headline and the dim words beside it. Normally the deadline and its
-    /// countdown ("water by tonight ~7:44 pm", "in 27m"); on the seen-fine floor, the act and when the
-    /// pots were seen ("water to be safe", "seen fine 10m ago"; "water now" once they may be dying).
-    /// Caller converts <paramref name="by"/> and <paramref name="now"/> to local time.</summary>
-    public static (string Text, string Aside) Headline(DateTimeOffset by, SeenFineDeadline? seenFine, DateTimeOffset now)
-        => seenFine is null
-            ? (WaterBy(by, now), Countdown(by, now))
-            : (seenFine.MayBeDying ? "water now" : WaterToBeSafe, SeenFine(seenFine.SeenAt, now));
-
-    /// <summary>The headline's hover: what wilts first and when ("A pot wilts at Sun 6:14 pm"); on the
-    /// seen-fine floor, "A pot may wilt any time" or, from its dying point, "A pot may be dying".
-    /// Caller converts <paramref name="by"/> to local time.</summary>
-    public static string HeadlineHover(ContainerCount count, DateTimeOffset by, SeenFineDeadline? seenFine)
-        => seenFine is null ? FirstToWilt(count, by)
-            : $"{Capital(Containers(count))} may {(seenFine.MayBeDying ? "be dying" : "wilt any time")}";
-
-    /// <summary>The first line of the water drop's hover: the deadline and its countdown, or on the
-    /// seen-fine floor the headline's own words. Caller converts both instants to local time.</summary>
-    public static string DropHead(DateTimeOffset by, SeenFineDeadline? seenFine, DateTimeOffset now)
-        => seenFine is null ? $"{WaterBy(by, now)} ({Countdown(by, now)})" : Headline(by, seenFine, now).Text;
-
-    /// <summary>A pot cell's hover when the game itself showed it wilting: "game shows it wilting"
-    /// on the live read in its room (<paramref name="seenAt"/> null), "seen wilting 12m ago" from
-    /// the sighting its record keeps.</summary>
-    public static string ShownWilt(DateTimeOffset? seenAt, DateTimeOffset now)
-        => seenAt is { } seen ? $"seen wilting {Ago(seen, now)}" : "game shows it wilting";
-
-    /// <summary>A dead plant's hover (rethink slice 23): what it was, that it is dead, and the game's
-    /// own words from its inspect line ("This crop is beyond hope.") with when the read that showed
-    /// it was taken: "Pot 126: Thavnairian Onion, dead" / "beyond hope (seen 7m ago)". Without a
-    /// read time it says no time rather than invent one.</summary>
-    public static string DeadHover(string name, string crop, DateTimeOffset? seenAt, DateTimeOffset now)
-        => $"{name}: {crop}, dead\nbeyond hope" + (seenAt is { } seen ? $" (seen {Ago(seen, now)})" : "");
-
-    /// <summary>The replant chip's hover. <paramref name="replant"/> is the chip's count, the emptied
-    /// containers and the <paramref name="dead"/> ones together; it says the emptied ones, then the
-    /// dead ones to clear first ("4 pots dead - clear and sow"), each line only when it has
-    /// something to say.</summary>
-    public static string ReplantDue(int replant, ContainerCount dead, ContainerCount? deadByClock = null)
-    {
-        var byClock = deadByClock ?? ContainerCount.None;
-        var seen = new ContainerCount(dead.Beds - byClock.Beds, dead.Pots - byClock.Pots, null);
-        return string.Join("\n", new[]
-        {
-            replant > dead.Total || dead.Total == 0 ? "emptied by a harvest or an empty read, nothing sown since" : null,
-            seen.Total > 0 ? $"{Capital(Containers(seen.Total == dead.Total ? dead : seen))} dead - clear and sow" : null,
-            byClock.Total > 0 ? $"{Counts(byClock)} to clear and sow: dead by the clock" : null,
-        }.OfType<string>());
-    }
+           + (fromSowing ? $"sown {Ago(from, now)}, no watering recorded" : $"watered {Ago(from, now)}");
 
     /// <summary>The headline's hover on a card with no water clock: why there is no deadline.</summary>
     public const string NoDeadline = "no deadline: ripe, flowers, dead, or nothing recorded";
 
-    /// <summary>The water chip's hover: "4 pots due within 24h of the deadline".</summary>
-    public static string WaterDue(ContainerCount count, string span)
-        => $"{(count.Total == 0 ? "nothing" : Containers(count))} due within {span} of the deadline";
+    /// <summary>The card's note for beds and pots with neither a sowing nor a watering on record:
+    /// "3 pots with no watering or sowing recorded", "2 beds, 3 pots with no watering or sowing recorded".</summary>
+    public static string MissingClockNote(ContainerCount count) => $"{Counts(count)} with no watering or sowing recorded";
 
-    /// <summary>The card's note for beds and pots whose deadline rests on the sowing: "3 pots with
-    /// no watering recorded", "2 beds, 3 pots with no watering recorded".</summary>
-    public static string NoWatering(ContainerCount count) => $"{Counts(count)} with no watering recorded";
-
-    private static string Counts(ContainerCount count)
+    internal static string Counts(ContainerCount count)
         => string.Join(", ", new[] { Plural(count.Beds, "bed"), Plural(count.Pots, "pot") }.OfType<string>());
 
-    private static string? Plural(int n, string word) => n switch
+    internal static string? Plural(int n, string word) => n switch
     {
         0 => null,
         1 => $"1 {word}",
@@ -560,6 +536,19 @@ public static class WindowFormat
         if (row.SeedItem is not { } seed)
             return (NotHeard, true);
         return (qty == 1 ? seedName(seed) : $"{seedName(seed)} x{qty}", false);
+    }
+
+    /// <summary>The soil a sowing recorded, for a planted row's 1-line hover: the topsoil table's
+    /// name when known, else the game's item name (Potting Soil is in no table), else its id;
+    /// null on harvests or when soil was not heard.</summary>
+    public static string? HistorySoil(HistoryEntry row, Func<uint, Soil?> topsoil, Func<uint, string?>? itemName = null)
+    {
+        if (row.Kind != HistoryKind.Plant || row.Soil is not { } soil || soil == 0)
+            return null;
+        var name = topsoil(soil)?.Name;
+        if (string.IsNullOrWhiteSpace(name))
+            name = itemName?.Invoke(soil);
+        return $"soil: {(string.IsNullOrWhiteSpace(name) ? $"item {soil}" : name.Trim())}";
     }
 
     /// <summary>The estate filter's first line, which clears it.</summary>
