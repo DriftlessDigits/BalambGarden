@@ -19,10 +19,10 @@ namespace BalambGarden.Chains;
 ///
 /// <para>Acting IS censusing (spec, 08-13): the menu names the bed ("2nd Bed, 1st
 /// Patch", index mapped live 08-11) and the status Talk names the plant, so every
-/// completed tend is a receipt routed through <see cref="CensusPump"/> - the only
+/// completed tend is a receipt routed through <see cref="PendingReceiptDesk"/> - the only
 /// path that binds a patch and records the bed.</para>
 /// </summary>
-internal sealed unsafe class TendChain : ChainBase
+internal sealed unsafe class TendChain(PendingReceiptDesk receiptDesk) : ChainBase
 {
     // Census state for the bed currently being tended: the status Talk names the
     // plant, the menu names the bed. The patch identity rides the receipt header,
@@ -212,8 +212,8 @@ internal sealed unsafe class TendChain : ChainBase
                 var acted = _currentBed;
                 // RULING 4: the pending opens HERE, at the commit - the entry is selected and
                 // the game's line can land before the held receipt below ever runs.
-                CensusPump.OpenAtAct(ReceiptVerb.Tend, header, plant, acted);
-                _pendingReceipt = () => CensusPump.OnBedReceipt(ReceiptVerb.Tend, header, plant, acted);
+                receiptDesk.OpenAtAct(ReceiptVerb.Tend, header, plant, acted);
+                _pendingReceipt = () => receiptDesk.OnBedReceipt(ReceiptVerb.Tend, header, plant, acted);
                 return true;
             }
 
@@ -231,7 +231,7 @@ internal sealed unsafe class TendChain : ChainBase
                 entry.Select();
                 Acted();
                 RecordOutcome(hasHarvest
-                    ? CensusPump.OnRipeSkip(header, _currentPlant)
+                    ? receiptDesk.OnRipeSkip(header, _currentPlant)
                     : $"{header}: skipped (the menu offered no tend - empty bed, or not permitted here)");
                 return true;
             }

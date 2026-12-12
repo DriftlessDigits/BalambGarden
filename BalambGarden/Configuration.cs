@@ -4,22 +4,6 @@ using System.Collections.Generic;
 
 namespace BalambGarden;
 
-/// <summary>
-/// One bed's census record: what the chain last saw there and when it watered it.
-/// Keyed by territory + patch centre + bed label (same bed label repeats across
-/// plots; the patch centre disambiguates).
-/// </summary>
-[Serializable]
-public class BedRecord
-{
-    public uint Territory { get; set; }
-    public float PatchX { get; set; }
-    public float PatchZ { get; set; }
-    public string Bed { get; set; } = "";
-    public string Plant { get; set; } = "";
-    public DateTime LastTendedUtc { get; set; }
-}
-
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
@@ -118,9 +102,6 @@ public class Configuration : IPluginConfiguration
     /// as "household". Cleared with the rest of the household on a phrase change. The settings
     /// window edits it (Household hands), through the Engine's Aliases.Set only.</summary>
     public Dictionary<string, string> HandAliases { get; set; } = [];
-
-    // The garden ledger: every tended bed's latest census record.
-    public List<BedRecord> Ledger { get; set; } = [];
 
     // The below exists just to make saving less cumbersome
     public void Save()

@@ -18,34 +18,47 @@ namespace BalambGarden.Game;
 /// whether an obtain line has landed since - that timestamp is the scope, so one chain's
 /// harvest can never be completed by another's line.</para>
 /// </summary>
-internal static class ObtainWatch
+internal sealed class ObtainWatch : IDisposable
 {
-    private static DateTime lastObtainUtc = DateTime.MinValue;
+    private DateTime lastObtainUtc = DateTime.MinValue;
 
     /// <summary>The last few obtained items' text with their instants, for the run log only.
     /// NOT species names ("bouquet of red sunflowers" is not "Red Sunflowers") and never matched
     /// against one. A list, not one slot: a crossing harvest prints the crop line and then the
     /// seed bag in the same millisecond (capture 2026-10-18), and a single "last item" named the
     /// seed bag as the harvest ("done (obtained bag of sun lemon seeds)").</summary>
-    private static readonly List<(DateTime At, string Item)> recent = [];
+    private readonly List<(DateTime At, string Item)> recent = [];
     private const int Kept = 8;
+    private bool started;
 
     /// <summary>Everything obtained since a chain armed, in arrival order, joined for the run
     /// log: "12 mirror apples + bag of sun lemon seeds". Empty when nothing has landed.</summary>
-    internal static string ItemsSince(DateTime armedAt)
+    internal string ItemsSince(DateTime armedAt)
         => string.Join(" + ", recent.Where(r => r.At > armedAt).Select(r => r.Item));
 
-    internal static void Start() => Svc.Chat.ChatMessage += OnChatMessage;
+    internal void Start()
+    {
+        if (started)
+            return;
+        started = true;
+        Svc.Chat.ChatMessage += OnChatMessage;
+    }
 
-    internal static void Stop() => Svc.Chat.ChatMessage -= OnChatMessage;
+    public void Dispose()
+    {
+        if (!started)
+            return;
+        started = false;
+        Svc.Chat.ChatMessage -= OnChatMessage;
+    }
 
     /// <summary>Take a timestamp before firing a harvest; hand it back to
     /// <see cref="FiredSince"/> to ask whether the yield has landed.</summary>
-    internal static DateTime Arm() => DateTime.UtcNow;
+    internal DateTime Arm() => DateTime.UtcNow;
 
-    internal static bool FiredSince(DateTime armedAt) => lastObtainUtc > armedAt;
+    internal bool FiredSince(DateTime armedAt) => lastObtainUtc > armedAt;
 
-    private static void OnChatMessage(IHandleableChatMessage message)
+    private void OnChatMessage(IHandleableChatMessage message)
     {
         try
         {
