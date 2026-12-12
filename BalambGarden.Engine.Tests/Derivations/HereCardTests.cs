@@ -214,8 +214,8 @@ public class HereCardTests
         Assert.Equal(ContainerLook.Empty, card.Patches[0].Cells[2].Look);
     }
 
-    [Fact] // the conductor's call: a container the look rule still holds keeps the clock's word
-    public void AContainerTheLookRuleStillHoldsKeepsTheClocksWord()
+    [Fact] // the conductor's call: a container arrival settle still holds keeps the clock's word
+    public void AContainerHeldByArrivalSettleKeepsTheClocksWord()
     {
         var bed = Growing(Bed(Yard, 0, 2));
         var card = CardOf([bed], Yard, Outside(Yard, Outdoor(100, emptySlots: 2)), held: b => b == bed);

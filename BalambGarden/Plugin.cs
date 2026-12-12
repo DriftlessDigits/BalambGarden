@@ -271,6 +271,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         Sync.RelayPoller.NoteZoneIn();
         Game.RosterSensor.NoteArrival();
+        Game.CensusPump.OnZoneLine();
     }
 
     private static void OnLogin() => Game.RosterSensor.NoteArrival();

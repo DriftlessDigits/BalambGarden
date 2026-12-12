@@ -32,9 +32,9 @@ public enum ContainerLook { Unclaimed, Unread, Empty, Growing, WaterSoon, Wiltin
 /// <see cref="SeenDeadAt"/> is when the read that showed a <see cref="ContainerLook.Dead"/> plant
 /// was taken (the record keeps only the newest read, so it is the last time it was seen dead).
 /// <see cref="SeenFineAt"/> is set on a pot whose clock rests on the seen-fine floor alone (rethink
-/// slice 21): when the room last showed it fine.
-/// <see cref="ByClock"/> marks a ripe, wilting, dying or dead look the clock alone holds (spec ruling
-/// 24, drawn with `~`); <see cref="ClockSince"/> is when
+/// slice 21, simplify ruling 7): when the room last showed it fine.
+/// <see cref="ByClock"/> marks a ripe, wilting, dying, dead, or seen-fine-floor look the clock
+/// alone holds (drawn with `~`); <see cref="ClockSince"/> is when
 /// that state began by the clock. <see cref="OutlivedClock"/>: a bed read alive after its clock's
 /// death time, so no water claim until a watering is recorded. <see cref="Clock"/> is the planting's
 /// clock where one speaks (its sowing, grow hours and dying point);
@@ -112,9 +112,7 @@ public sealed record Standing(EstateKey Estate, bool Inside, IReadOnlyDictionary
 /// anywhere else, the pots this install last saw wilting and has not heard watered, harvested or
 /// replanted since, with <see cref="PotsWiltingSeenAt"/> the newest of those sightings (null on the
 /// live read). A pot wilting by its clock alone is not among them: it speaks as a wilting bed does,
-/// in its cell and the deadline (ruling 23). <see cref="DeadlineSeenFine"/> is set when every pot
-/// that sets the deadline rests on the seen-fine floor alone (rethink slice 21): the deadline is
-/// then the look itself, so the headline says what to do rather than "water now ... over".
+/// in its cell and the deadline (ruling 23).
 /// The clock's word (spec ruling 24): <see cref="RipeNow"/> counts every container ripe now, seen
 /// or by the clock, <see cref="RipeByClock"/> those the clock alone holds ripe;
 /// <see cref="DeadByClock"/> the dead the clock alone holds; <see cref="WorstByClock"/> when every
@@ -125,24 +123,14 @@ public sealed record VisitCard(
     int RipeNow, ContainerCount Dead,
     int PotsWilting, DateTimeOffset? PotsWiltingSeenAt,
     IReadOnlyList<RipeGroup> Ripe, IReadOnlyList<PatchPicture> Patches, TimelineLane Lane,
-    SeenFineDeadline? DeadlineSeenFine = null,
     int RipeByClock = 0, ContainerCount? DeadByClock = null, bool WorstByClock = false);
 
-/// <summary>A card deadline that rests on the seen-fine floor alone (rethink slice 21):
-/// <see cref="SeenAt"/> is the newest look at the pots that set it; <see cref="MayBeDying"/> once
-/// any of them has passed its floor's dying point (the earliest it could be dying).</summary>
-public sealed record SeenFineDeadline(DateTimeOffset SeenAt, bool MayBeDying);
-
 /// <summary>A card's lane on the timeline under the cards (ruling 17). <see cref="WaterFrom"/> is
-/// where the water bar starts: the clock start of the bed or pot that sets the card's water
-/// deadline, so the bar is one real clock, from its watering (or sowing) to the deadline drop; null
-/// when nothing carries a clock. <see cref="FromSowing"/>: that start is a sowing, no watering
-/// recorded. <see cref="SeenFine"/>: the card's deadline rests on the seen-fine floor alone
-/// (<see cref="VisitCard.DeadlineSeenFine"/>), so the bar starts at the look, the last thing the
-/// plugin knows, never at the floor a day before it: the deadline is that look, so only the drop
-/// shows.</summary>
-public sealed record TimelineLane(DateTimeOffset? WaterFrom, IReadOnlyList<LaneMark> Marks, bool FromSowing = false,
-    bool SeenFine = false);
+/// where the water bar starts: the recorded clock start of the bed or pot that sets the card's
+/// water deadline, so the bar is one real clock, from its watering (or sowing) to the deadline
+/// drop; null when nothing carries a recorded clock. <see cref="FromSowing"/>: that start is a
+/// sowing, no watering recorded.</summary>
+public sealed record TimelineLane(DateTimeOffset? WaterFrom, IReadOnlyList<LaneMark> Marks, bool FromSowing = false);
 
 /// <summary>The stretch of time the lanes draw.</summary>
 public sealed record TimelineSpan(DateTimeOffset From, DateTimeOffset To)
@@ -226,9 +214,9 @@ public static partial class GardenBoard
     /// A pot's wilt comes from <paramref name="standing"/>'s live read in its room, else from the
     /// sighting its record keeps; where the player stands, a container the live map shows empty
     /// reads empty, not confirmed (<see cref="ReadsEmptyNow"/>). <paramref name="held"/> names the
-    /// containers whose newest read the look rule has not settled (the arrival look,
-    /// <see cref="LookRule"/>): on those the clock alone speaks, and a held container's live read
-    /// and kept sighting are not its word yet.</summary>
+    /// <paramref name="held"/> names the containers whose newest read the arrival settle has not
+    /// settled yet (<see cref="ArrivalSettle"/>): on those the clock alone speaks, and a held
+    /// container's live read and kept sighting are not its word yet.</summary>
     public static IReadOnlyList<VisitCard> Cards(
         IReadOnlyList<EstateRecord> estates, IReadOnlyList<ClaimedBed> beds, AccessRoster roster,
         DomainTables tables, DateTimeOffset now, Standing? standing = null, Func<ClaimedBed, bool>? held = null)
@@ -296,18 +284,11 @@ public static partial class GardenBoard
         // The note counts what the game showed; a pot wilting by its clock alone speaks in its cell.
         var potsWilting = cells.Where(c => c.WiltShown).ToList();
 
-        // The deadline rests on the seen-fine floor when every bed or pot setting it does (slice 21).
-        var seenFine = firstToWilt.Count > 0 && firstToWilt.All(c => c.SeenFineAt is not null)
-            ? new SeenFineDeadline(firstToWilt.Max(c => c.SeenFineAt!.Value), firstToWilt.Any(c => c.Look == ContainerLook.Dying))
-            : null;
-
-        // The water bar is the clock of the one that sets the deadline: on the floor it starts at the
-        // look; otherwise at the earliest recorded clock among the setters not on the floor (theirs
-        // is the recorded start, the floor being no later).
-        var barSetter = seenFine is null
-            ? firstToWilt.Where(c => c.SeenFineAt is null).MinBy(c => ClockWiltSource.RecordedStart(c.Bed!))
-            : null;
-        var barFrom = seenFine?.SeenAt ?? (barSetter is null ? null : ClockWiltSource.RecordedStart(barSetter.Bed!));
+        // The water bar starts at the earliest recorded watering or sowing among the deadline setters.
+        var barSetter = firstToWilt
+            .Where(c => ClockWiltSource.RecordedStart(c.Bed!) is not null)
+            .MinBy(c => ClockWiltSource.RecordedStart(c.Bed!));
+        var barFrom = barSetter is null ? null : ClockWiltSource.RecordedStart(barSetter.Bed!);
 
         var bedRipeNow = RipeNowMarks(LaneRow.Beds, bedCells, now).ToList();
         var potRipeNow = RipeNowMarks(LaneRow.Pots, potCells, now).ToList();
@@ -330,9 +311,7 @@ public static partial class GardenBoard
                     .Concat(ripe.Select(g => LaneWindowMark(g, g.IsPots ? potRipeSet : bedRipeSet, now)).OfType<LaneMark>())
                     .Where(m => m.From <= Span(now).To)
                     .ToList(),
-                FromSowing: barSetter is not null && barSetter.Bed!.LastTended is null,
-                SeenFine: seenFine is not null),
-            seenFine,
+                FromSowing: barSetter is not null && barSetter.Bed!.LastTended is null),
             RipeByClock: cells.Count(c => c.Look == ContainerLook.Ripe && c.ByClock),
             DeadByClock: ContainerCount.Of(cells.Where(c => c.Look == ContainerLook.Dead && c.ByClock)),
             WorstByClock: thirst != ContainerLook.Growing && cells.Where(c => c.Look == thirst).All(c => c.ByClock));
@@ -388,8 +367,7 @@ public static partial class GardenBoard
     /// the same room floors the clock, slice 21, so a pot on the floor reads "water soon" here as
     /// away). Away, it wilts on the sighting the ledger keeps, never once its contents read ripe (a
     /// ripe pot never claims) or are gone. A clock already past dying stays dying: the game's wilt
-    /// agrees, and the clock says how far it has gone. Where the game shows the wilt, its word
-    /// stands alone: no "?" for the floor.</summary>
+    /// agrees, and the clock says how far it has gone.</summary>
     private static ContainerCell PotCell(
         ClaimedBed pot, ContainerCell cell, IReadOnlyDictionary<int, PotReading>? liveIndoor)
     {
@@ -506,7 +484,9 @@ public static partial class GardenBoard
             window, bed,
             DiesAt: crop is null ? null : ClockWiltSource.DiesAt(bed, crop),
             NeverWilts: crop is null && tables.GrowHours(latest.SpeciesIndex) is not null,
-            SeenFineAt: onSeenFineFloor ? bed.SeenFineAt : null, SeenRipeAt: seenRipeAt);
+            SeenFineAt: onSeenFineFloor ? bed.SeenFineAt : null,
+            ByClock: onSeenFineFloor && grown is ContainerLook.WaterSoon or ContainerLook.Dying,
+            SeenRipeAt: seenRipeAt);
     }
 
     /// <summary>A planting's cell from what the card believes (spec ruling 24). Ripe and dead by
@@ -548,7 +528,7 @@ public static partial class GardenBoard
             WaterBy: clock.WiltAt, window, bed,
             DiesAt: clock.DeathAt,
             SeenFineAt: onSeenFineFloor ? bed.SeenFineAt : null,
-            ByClock: belief.ByClock && look is ContainerLook.Wilting or ContainerLook.Dying,
+            ByClock: belief.ByClock && look is ContainerLook.WaterSoon or ContainerLook.Wilting or ContainerLook.Dying,
             ClockSince: belief.Since, Clock: clock);
     }
 }

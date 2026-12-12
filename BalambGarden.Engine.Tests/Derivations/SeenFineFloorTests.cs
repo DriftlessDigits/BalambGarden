@@ -7,13 +7,12 @@ using Xunit;
 
 namespace BalambGarden.Engine.Tests.Derivations;
 
-/// <summary>Rethink slice 21, at the garden board's seam: a pot the room shows growing and not
-/// wilting at T was watered after T minus its wilt hours, or it would be wilting (spec ruling 23,
-/// "a pot seen fine floors its clock"). The floor puts the deadline at T itself, so a pot whose
-/// clock rests on the floor alone reads "water soon" with a "?" through its wilting band, never
-/// wilting, and dying from the floor's dying point (ruled 2026-11-10 at the plan call: "B, or
-/// maybe overlay a ? over the square"). The garden goes in the way the plugin learns it - the
-/// census's map reads and receipts - and the cards come out.</summary>
+/// <summary>Rethink slice 21 + simplify ruling 7, at the garden board's seam: a pot the room shows
+/// growing and not wilting at T was watered after T minus its wilt hours, or it would be wilting
+/// ("a pot seen fine floors its clock"). The floor puts the deadline at T itself, so a pot whose
+/// clock rests on the floor alone draws normal amber (WaterSoon) with ByClock = true (~) and
+/// compact hover "Water soon · seen fine X ago", and turns red (Dying) with ByClock = true (~) past
+/// the floor's dying point. No custom headline or timeline bar override.</summary>
 public class SeenFineFloorTests
 {
     private static readonly DomainTables T = DomainTables.Load();
@@ -21,7 +20,9 @@ public class SeenFineFloorTests
     private static readonly DateTimeOffset Seen = Now.AddMinutes(-10);
 
     // Krakka Root: wilt 24h, wither 48h (Data/Crops.json); dying from 36h (halfway).
+    // Thavnairian Onion: grow 240h, wilt 24h, wither 48h.
     private const ushort Krakka = 49;
+    private const ushort Onion = 50;
     private const ushort Fig = 65;
     private const ushort Sunflowers = 103;   // a flowerpot flower: no crop row, no wilt
 
@@ -73,12 +74,12 @@ public class SeenFineFloorTests
         var cell = Cell(card, 1);
 
         Assert.Equal(ContainerLook.WaterSoon, cell.Look);
-        Assert.Equal(Seen, cell.SeenFineAt);        // the "?": the clock rests on the floor alone
+        Assert.True(cell.ByClock);
+        Assert.Equal(Seen, cell.SeenFineAt);
         Assert.Equal(Seen, cell.WaterBy);           // the floor plus the wilt hours: no earlier than T
         Assert.Equal(Seen.AddHours(24), cell.DiesAt);
         Assert.Equal(Seen, card.WaterBy);
         Assert.Equal(ContainerLook.WaterSoon, card.Thirst);
-        Assert.Equal(new SeenFineDeadline(Seen, MayBeDying: false), card.DeadlineSeenFine);
         Assert.Equal(0, card.PotsWilting);
     }
 
@@ -91,10 +92,47 @@ public class SeenFineFloorTests
         Act(1, ReceiptVerb.Plant, Now.AddDays(-2), stage: 0);
         Read(1, Seen, stage: 2, wilt: 0);
 
-        Assert.Equal(ContainerLook.WaterSoon, Cell(Card(Seen.AddHours(12).AddMinutes(-1)), 1).Look);
-        var dying = Card(Seen.AddHours(12));
-        Assert.Equal(ContainerLook.Dying, Cell(dying, 1).Look);
-        Assert.Equal(new SeenFineDeadline(Seen, MayBeDying: true), dying.DeadlineSeenFine);   // the headline follows the cell
+        var soon = Cell(Card(Seen.AddHours(12).AddMinutes(-1)), 1);
+        Assert.Equal(ContainerLook.WaterSoon, soon.Look);
+        Assert.True(soon.ByClock);
+
+        var dying = Cell(Card(Seen.AddHours(12)), 1);
+        Assert.Equal(ContainerLook.Dying, dying.Look);
+        Assert.True(dying.ByClock);
+    }
+
+    [Fact] // worked example (simplify 5): Onion pot watered Mon 6am, seen fine Tue 6pm, checked away Tue 6:10pm and Wed 6:10am
+    public void OnionPotSeenFineFloorUsesQuietAmberAndTurnsDyingPastDyingPoint()
+    {
+        var sat6am = DateTimeOffset.Parse("2026-11-07T06:00:00Z");
+        var mon6am = DateTimeOffset.Parse("2026-11-09T06:00:00Z");
+        var tue6pm = DateTimeOffset.Parse("2026-11-10T18:00:00Z");
+        var tue610pm = DateTimeOffset.Parse("2026-11-10T18:10:00Z");
+        var wed610am = DateTimeOffset.Parse("2026-11-11T06:10:00Z");
+
+        Read(1, sat6am.AddMinutes(-1), stage: 0, wilt: 0, species: Onion);
+        Act(1, ReceiptVerb.Plant, sat6am, species: Onion, stage: 0);
+        Act(1, ReceiptVerb.PotWater, mon6am, species: Onion);
+        Read(1, tue6pm, stage: 2, wilt: 0, species: Onion);
+
+        var awayCard = Card(tue610pm);
+        var cell = Cell(awayCard, 1);
+
+        Assert.Equal(ContainerLook.WaterSoon, cell.Look);
+        Assert.True(cell.ByClock);
+        Assert.Equal(tue6pm, cell.WaterBy);
+        Assert.Equal(tue6pm, awayCard.WaterBy);
+        Assert.Contains("Water soon · seen fine 10m ago",
+            WindowFormat.CellHover(cell, isPot: true, "Thavnairian Onion", tue610pm));
+        Assert.Equal("water now", WindowFormat.WaterBy(awayCard.WaterBy!.Value, tue610pm));
+        Assert.Equal("10m over", WindowFormat.Countdown(awayCard.WaterBy!.Value, tue610pm));
+
+        var dyingCard = Card(wed610am);
+        var dyingCell = Cell(dyingCard, 1);
+        Assert.Equal(ContainerLook.Dying, dyingCell.Look);
+        Assert.True(dyingCell.ByClock);
+        Assert.Contains("Dying · seen fine 12h ago",
+            WindowFormat.CellHover(dyingCell, isPot: true, "Thavnairian Onion", wed610am));
     }
 
     [Fact] // no watering or sowing recorded at all: the floor alone is a clock
@@ -102,14 +140,17 @@ public class SeenFineFloorTests
     {
         Read(1, Seen, stage: 2, wilt: 0);
 
-        var cell = Cell(Card(), 1);
+        var card = Card();
+        var cell = Cell(card, 1);
 
         Assert.Equal(ContainerLook.WaterSoon, cell.Look);
+        Assert.True(cell.ByClock);
         Assert.Equal(Seen, cell.WaterBy);
         Assert.Equal(Seen, cell.SeenFineAt);
+        Assert.Null(card.Lane.WaterFrom);
     }
 
-    [Fact] // a recorded watering after the fine read is a receipt: it wins, no "?"
+    [Fact] // a recorded watering after the fine read is a receipt: it wins, no seen-fine floor
     public void ARecordedWateringNewerThanTheFloorWins()
     {
         SownAndWateredLongAgo();
@@ -120,9 +161,9 @@ public class SeenFineFloorTests
         var cell = Cell(card, 1);
 
         Assert.Equal(ContainerLook.Growing, cell.Look);
+        Assert.False(cell.ByClock);
         Assert.Null(cell.SeenFineAt);
         Assert.Equal(Seen.AddMinutes(5).AddHours(24), cell.WaterBy);
-        Assert.Null(card.DeadlineSeenFine);
     }
 
     [Fact] // watered two hours before the look: the floor (a day before it) is older and changes nothing
@@ -239,40 +280,21 @@ public class SeenFineFloorTests
         var card = Card(standing: new Standing(Room, Inside: true, live));
 
         Assert.Equal(ContainerLook.WaterSoon, Cell(card, 1).Look);
+        Assert.True(Cell(card, 1).ByClock);
         Assert.Equal(Seen, Cell(card, 1).SeenFineAt);
-        Assert.Equal(new SeenFineDeadline(Seen, MayBeDying: false), card.DeadlineSeenFine);
     }
 
-    [Fact] // the lane's water bar is one real clock: on the floor it starts at the look, not a day before it
-    public void TheWaterBarOnTheFloorStartsAtTheLook()
+    [Fact] // without a special seen-fine bar rule, the water bar uses the recorded watering start normally
+    public void TheWaterBarUsesRecordedStartNormallyEvenWhenDeadlineRestsOnFloor()
     {
         SownAndWateredLongAgo();
         Read(1, Seen, stage: 2, wilt: 0);
 
-        var lane = Card().Lane;
+        var card = Card();
+        var lane = card.Lane;
 
-        Assert.Equal(Seen, lane.WaterFrom);
-        Assert.True(lane.SeenFine);
+        Assert.Equal(Seen, card.WaterBy);
+        Assert.Equal(Now.AddDays(-2), lane.WaterFrom);
         Assert.False(lane.FromSowing);
-    }
-
-    [Fact] // the headline speaks from the floor only when the floor sets the deadline
-    public void TheHeadlineTakesTheFloorOnlyWhenTheFloorSetsTheDeadline()
-    {
-        Read(1, Seen, stage: 2, wilt: 0);
-        Sown(2, Seen.AddMinutes(-30));   // recorded, fine for a day
-
-        var floorFirst = Card();
-        Assert.Equal(Seen, floorFirst.WaterBy);
-        Assert.Equal(Seen, floorFirst.DeadlineSeenFine?.SeenAt);
-        Assert.Equal(1, floorFirst.FirstToWilt.Pots);
-
-        Sown(3, Now.AddDays(-2));        // recorded, never seen fine since: its deadline came first
-
-        var recordedFirst = Card();
-        Assert.Equal(Now.AddDays(-1), recordedFirst.WaterBy);
-        Assert.Null(recordedFirst.DeadlineSeenFine);
-        Assert.False(recordedFirst.Lane.SeenFine);                 // the bar and the headline agree
-        Assert.Equal(Now.AddDays(-2), recordedFirst.Lane.WaterFrom);
     }
 }

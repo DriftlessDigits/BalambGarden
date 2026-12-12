@@ -85,13 +85,10 @@ internal static unsafe class ChatReceipts
             if (verdict == ChatVerdict.None)
                 verdict = ChatLine.ClassifyObtain(logKind, fromLocalPlayer, text);
 
-            // Whatever the words, a success-shaped own-hand line at a bed or pot means the
-            // room may have changed: it is read again a few seconds on (rethink slice 25).
-            if (ChatLine.IsOwnSuccessShape(logKind, fromLocalPlayer))
-                NoteGardenLine(verdict, text);
-
             if (verdict == ChatVerdict.None)
             {
+                if (ChatLine.IsOwnSuccessShape(logKind, fromLocalPlayer))
+                    NoteGardenLine(verdict, text);
                 RememberCropName(logKind, message.SourceKind, text);
                 NoteUnmatched(logKind, fromLocalPlayer, text);
                 return;
@@ -296,6 +293,8 @@ internal static unsafe class ChatReceipts
             // 08-23). Quiet the absence pair back down once the gate is field-proven. The
             // no-garden-target case above stays debug - that one is every loot roll in the game.
             Plugin.Log.Warning($"[ChatReceipts] manual harvest refused (fail closed): {reason}");
+            if (itemSpecies == 0)
+                NoteGardenLine(ChatVerdict.HarvestObtain, "flower obtain");
             return;
         }
 

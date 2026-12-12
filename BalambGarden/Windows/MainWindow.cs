@@ -103,7 +103,7 @@ public class MainWindow : Window, IDisposable
         var estates = Plugin.Garden.Ledger.Estates.ToList();
         var cards = GardenBoard.Cards(
             estates, Plugin.Garden.Census.LedgerBeds, RosterSensor.Current(),
-            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Looks.Holds);
+            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Settle.Holds);
 
         DrawVerdict(cards, now);
         DrawLocatorNotes(estates, here);
