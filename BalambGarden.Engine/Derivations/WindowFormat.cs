@@ -98,8 +98,8 @@ public static class WindowFormat
     /// not spoken as if it were still coming ("Sat night - Wed morning" with Sat gone
     /// reads like a claim about the past). Only the SPOKEN phrase clamps - the hover keeps
     /// <see cref="Range"/>'s raw math, so the model's actual window is always one hover
-    /// away. A latest on the reader's own day drops its day name; a window entirely
-    /// behind now has no future edge left to speak.</summary>
+    /// away. A latest on the reader's own day uses "by tonight" / "by this ..."; a window
+    /// entirely behind now says "any time now".</summary>
     public static string Coarse(DateTimeOffset earliest, DateTimeOffset latest, DateTimeOffset now)
     {
         if (now < earliest)
@@ -107,8 +107,12 @@ public static class WindowFormat
         if (now >= latest)
             return "any time now";
 
-        var day = latest.Date == now.Date ? "" : latest.ToString("ddd ", CultureInfo.InvariantCulture);
-        return $"any time now, by {day}{DayPart(latest)}";
+        if (latest.Date == now.Date)
+        {
+            var part = DayPart(latest);
+            return part is "evening" or "night" ? "by tonight" : $"by this {part}";
+        }
+        return $"by {latest.ToString("ddd ", CultureInfo.InvariantCulture)}{DayPart(latest)}";
     }
 
     /// <summary>The small hours are "early morning", never a "night" that reads as the
@@ -238,6 +242,34 @@ public static class WindowFormat
             lines.Add($"Ripe ~{Range(Local(ripe.Earliest), Local(ripe.Latest))}{suffix}");
         }
 
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Unified hover for a card's ripe line: lists every ripening crop on the card with its
+    /// exact local clock range, tagging bracketed/estimated windows and only marking "(pot)" when the
+    /// same crop is also growing in beds on the card.</summary>
+    public static string RipeHover(IReadOnlyList<RipeGroup> groups, Func<ushort, string> speciesName,
+        DateTimeOffset now, TimeZoneInfo? zone = null)
+    {
+        DateTimeOffset Local(DateTimeOffset t) => zone is null ? t.ToOffset(now.Offset) : TimeZoneInfo.ConvertTime(t, zone);
+        var bedSpecies = groups.Where(g => !g.IsPots).SelectMany(g => g.Crops).Select(c => c.Species).ToHashSet();
+        var lines = new List<string>();
+        foreach (var group in groups)
+        {
+            foreach (var crop in group.Crops)
+            {
+                var name = speciesName(crop.Species);
+                if (group.IsPots && bedSpecies.Contains(crop.Species))
+                    name += " (pot)";
+                var suffix = crop.Window.Provenance switch
+                {
+                    Provenance.Anchored => "",
+                    Provenance.Bracketed => " (bracketed)",
+                    _ => " (estimated)",
+                };
+                lines.Add($"{name} · {Range(Local(crop.Window.Earliest), Local(crop.Window.Latest))}{suffix}");
+            }
+        }
         return string.Join("\n", lines);
     }
 

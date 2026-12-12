@@ -127,11 +127,13 @@ public class WindowFormatTests
 
         // now inside the window: the past edge stops being spoken
         var inside = DateTimeOffset.Parse("2026-08-16T19:00:00-05:00"); // Sun
-        Assert.Equal("any time now, by Wed morning", WindowFormat.Coarse(lo, hi, inside));
+        Assert.Equal("by Wed morning", WindowFormat.Coarse(lo, hi, inside));
 
-        // latest lands on the reader's own day: the day name is noise
+        // latest lands on the reader's own day: "by this <part>" or "by tonight" for evening/night
         var sameDay = DateTimeOffset.Parse("2026-08-19T02:00:00-05:00"); // Wed small hours
-        Assert.Equal("any time now, by morning", WindowFormat.Coarse(lo, hi, sameDay));
+        Assert.Equal("by this morning", WindowFormat.Coarse(lo, hi, sameDay));
+        var tonightLatest = DateTimeOffset.Parse("2026-08-16T19:30:00-05:00");
+        Assert.Equal("by tonight", WindowFormat.Coarse(lo, tonightLatest, DateTimeOffset.Parse("2026-08-16T12:00:00-05:00")));
 
         // the whole window is behind now: no future edge left to speak
         var after = DateTimeOffset.Parse("2026-08-19T12:00:00-05:00");
@@ -825,5 +827,31 @@ public class WindowFormatTests
         Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Plant, soil: null), Tables.SoilByItemId));
         Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Plant, soil: 0), Tables.SoilByItemId));
         Assert.Null(WindowFormat.HistorySoil(HistoryRow(HistoryKind.Harvest, soil: 7766), Tables.SoilByItemId));
+    }
+
+    [Fact]
+    public void RipeHoverListsAllGroupsWithExactRangesAndTagsUncertain()
+    {
+        var check = ClockCst("2026-12-12T13:00:00");
+        var kukuru = new CropRipe(36, new EtaWindow(ClockCst("2026-12-12T12:43:00"), ClockCst("2026-12-14T12:43:00"), Provenance.Estimated));
+        var onionPot = new CropRipe(50, new EtaWindow(ClockCst("2026-12-12T12:43:00"), ClockCst("2026-12-15T20:43:00"), Provenance.Bracketed));
+        var curielPot = new CropRipe(44, new EtaWindow(ClockCst("2026-12-17T07:10:00"), ClockCst("2026-12-17T07:10:00"), Provenance.Anchored));
+        var curielBed = new CropRipe(44, new EtaWindow(ClockCst("2026-12-17T07:09:00"), ClockCst("2026-12-17T07:09:00"), Provenance.Anchored));
+
+        var groups = new List<RipeGroup>
+        {
+            new(IsPots: false, kukuru.Window, [kukuru]),
+            new(IsPots: true, onionPot.Window, [onionPot, curielPot]),
+            new(IsPots: false, curielBed.Window, [curielBed]),
+        };
+
+        var hover = WindowFormat.RipeHover(groups, Tables.SpeciesName, check);
+        Assert.Equal(string.Join("\n",
+        [
+            "Royal Kukuru · Sat 12:43 - Mon 12:43 (estimated)",
+            "Thavnairian Onion · Sat 12:43 - Tue 20:43 (bracketed)",
+            "Curiel Root (pot) · Thu 07:10",
+            "Curiel Root · Thu 07:09",
+        ]), hover);
     }
 }

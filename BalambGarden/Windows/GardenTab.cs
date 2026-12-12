@@ -26,7 +26,7 @@ namespace BalambGarden.Windows;
 /// </summary>
 internal static class GardenTab
 {
-    private const float CardPad = 8f;
+    private const float CardPad = 10f;
     private const float CellGap = 3f;
     private const float PictureGap = 14f;
     private const float HeadlineScale = 1.35f;
@@ -315,21 +315,23 @@ internal static class GardenTab
         var width = ImGui.GetContentRegionAvail().X;
         var top = ImGui.GetCursorScreenPos();
 
-        ImGui.Dummy(new Vector2(0, CardPad / 2));
+        ImGui.Dummy(new Vector2(0, CardPad * 0.8f));
         ImGui.Indent(CardPad);
         using (ImRaii.Group())
         {
             DrawCardHeader(plugin, card.Estate, here is not null, host);
+            ImGui.Dummy(new Vector2(0, 2));
             DrawHeadline(card, now);
+            ImGui.Dummy(new Vector2(0, 2));
             DrawNotes(card, now);
             DrawRipe(card, now);
             if (here is not null)
                 DrawHereButtons(plugin, card, here);
-            ImGui.Dummy(new Vector2(0, 2));
+            ImGui.Dummy(new Vector2(0, 4));
             DrawPictures(plugin, card, here, now, host);
         }
         ImGui.Unindent(CardPad);
-        ImGui.Dummy(new Vector2(0, CardPad / 2));
+        ImGui.Dummy(new Vector2(0, CardPad * 0.8f));
 
         var bottom = ImGui.GetItemRectMax().Y;
         draw.AddRect(top, new Vector2(top.X + width, bottom),
@@ -697,7 +699,9 @@ internal static class GardenTab
     /// water clock says so plainly.</summary>
     private static void DrawHeadline(VisitCard card, DateTimeOffset now)
     {
+        var rowY = ImGui.GetCursorPosY();
         ImGui.SetWindowFontScale(HeadlineScale);
+        var bigHeight = ImGui.GetTextLineHeight();
         if (card.WaterBy is { } by)
         {
             var localBy = by.ToLocalTime();
@@ -709,10 +713,13 @@ internal static class GardenTab
             else
                 ImGui.Text(text);
             ImGui.SetWindowFontScale(1f);
-            ImGui.SameLine();
+            var smallHeight = ImGui.GetTextLineHeight();
+            ImGui.SameLine(0f, 10f);
+            ImGui.SetCursorPosY(rowY + (bigHeight - smallHeight) * 0.78f);
             ImGui.TextDisabled(aside);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(WindowFormat.FirstToWilt(card.FirstToWilt, localBy) + WorstLine(card));
+            ImGui.SetCursorPosY(rowY + bigHeight + ImGui.GetStyle().ItemSpacing.Y);
             return;
         }
 
@@ -748,28 +755,36 @@ internal static class GardenTab
             ImGui.TextColored(Palette.WiltingInk, WindowFormat.PotsWilting(card.PotsWilting, card.PotsWiltingSeenAt, now));
     }
 
+    private static string GroupWho(RipeGroup group, HashSet<ushort> bedSpecies)
+    {
+        var crops = string.Join(" + ", group.Crops.Select(c => Plugin.Tables.SpeciesName(c.Species)));
+        var ambiguousPot = group.IsPots && group.Crops.Any(c => bedSpecies.Contains(c.Species));
+        return ambiguousPot ? $"{crops} (pots)" : crops;
+    }
+
     private static void DrawRipe(VisitCard card, DateTimeOffset now)
     {
         if (card.Ripe.Count == 0)
             return;
 
-        ImGui.TextDisabled("ripe");
-        for (var i = 0; i < card.Ripe.Count; i++)
+        var bedSpecies = card.Ripe.Where(g => !g.IsPots).SelectMany(g => g.Crops).Select(c => c.Species).ToHashSet();
+        var first = card.Ripe[0];
+        var who = GroupWho(first, bedSpecies);
+        var line = $"{who} {WindowText.SpokenWindow(first.Window, now, approxMark: true)}{WindowFormat.UncertainMark(first.Window.Provenance)}";
+
+        using (ImRaii.Group())
         {
-            var group = card.Ripe[i];
+            ImGui.TextDisabled("ripe");
             ImGui.SameLine();
-            var crops = string.Join(" + ", group.Crops.Select(c => Plugin.Tables.SpeciesName(c.Species)));
-            var who = group.IsPots ? $"pots ({crops})" : crops;
-            ImGui.Text($"{who} {WindowText.SpokenWindow(group.Window, now, approxMark: true)}{WindowFormat.UncertainMark(group.Window.Provenance)}");
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(string.Join("\n\n", group.Crops.Select(c =>
-                    $"{Plugin.Tables.SpeciesName(c.Species)}: {WindowText.WindowTooltip(c.Window)}")));
-            if (i < card.Ripe.Count - 1)
+            ImGui.Text(line);
+            if (card.Ripe.Count > 1)
             {
-                ImGui.SameLine();
-                ImGui.TextDisabled("·");
+                ImGui.SameLine(0f, 8f);
+                ImGui.TextDisabled($"(+{card.Ripe.Count - 1} later)");
             }
         }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(WindowFormat.RipeHover(card.Ripe, Plugin.Tables.SpeciesName, now, TimeZoneInfo.Local));
     }
 
     // ------------------------------------------------------------------ the garden picture
