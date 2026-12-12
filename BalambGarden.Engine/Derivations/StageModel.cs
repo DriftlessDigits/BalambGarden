@@ -12,6 +12,31 @@ public sealed record RipeEstimate(EtaWindow Window, bool Contradiction);
 /// a tunable model constant, calibration pending (spec: brackets).</summary>
 public static class StageModel
 {
+    /// <summary>Grace past <c>PlantedAt + growHours</c> before a settled growing read disproves the
+    /// recorded sowing. Holds past the 1 h game update tick (and settled reads shortly past it)
+    /// while dropping stale anchors hours or days overdue.</summary>
+    public static readonly TimeSpan StaleAnchorGrace = TimeSpan.FromHours(3);
+
+    /// <summary>True when a settled growing look landed past <c>PlantedAt + growHours + StaleAnchorGrace</c>,
+    /// proving the recorded sowing does not match the plant currently growing here.</summary>
+    public static bool AnchorDisproved(ClaimedBed bed, int growHours)
+        => bed.PlantedAt is { } planted
+            && bed.Latest is { Stage: > 0 and < GardenStage.Ripe } latest
+            && latest.At > planted.AddHours(growHours) + StaleAnchorGrace;
+
+    /// <summary>True when a growing sighting strictly earlier than <paramref name="before"/> already
+    /// disproved the sowing anchor, so return arrivals do not flicker a 5 s arrival hold.</summary>
+    public static bool AnchorDisprovedBefore(ClaimedBed bed, int growHours, DateTimeOffset before)
+    {
+        if (bed.PlantedAt is not { } planted)
+            return false;
+        var cutoff = planted.AddHours(growHours) + StaleAnchorGrace;
+        if (bed.Latest is { Stage: > 0 and < GardenStage.Ripe } latest && latest.At < before && latest.At > cutoff)
+            return true;
+        return bed.StageSeen.Any(kv =>
+            kv.Key is > 0 and < GardenStage.Ripe && kv.Value.FirstSeen < before && kv.Value.FirstSeen > cutoff);
+    }
+
     public static (double Lo, double Hi) StageFraction(byte stage) => stage switch
     {
         1 => (0.0, 1.0 / 3.0),
@@ -23,7 +48,8 @@ public static class StageModel
 
     /// <summary>When this bed ripens (or ripened), from what the record holds about the current
     /// planting. A witnessed sowing (<see cref="ClaimedBed.PlantedAt"/>) is the ONE legitimate
-    /// anchor: exact ripe time, zero-width window. Otherwise each stage bracket constrains the
+    /// anchor unless disproved by a growing look past <see cref="StaleAnchorGrace"/>: exact ripe
+    /// time, zero-width window. Otherwise each stage bracket constrains the
     /// sowing to [LastSeen(s) - Hi(s)G, FirstSeen(s) - Lo(s)G]; two or more stages seen =
     /// bracketed, one = estimated. The fence (<see cref="ClaimedBed.PlantingResetAt"/>) is a
     /// floor on the sowing: every reset cuts at or before the moment the old contents were last
@@ -34,7 +60,7 @@ public static class StageModel
     /// Null only when the record holds no stage evidence at all.</summary>
     public static RipeEstimate? RipeWindow(ClaimedBed bed, int growHours)
     {
-        if (bed.PlantedAt is { } planted)
+        if (bed.PlantedAt is { } planted && !AnchorDisproved(bed, growHours))
         {
             var ripe = planted.AddHours(growHours);
             return new RipeEstimate(new EtaWindow(ripe, ripe, Provenance.Anchored), false);

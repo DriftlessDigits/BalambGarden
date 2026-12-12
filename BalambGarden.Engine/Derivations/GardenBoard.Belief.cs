@@ -75,9 +75,13 @@ public static partial class GardenBoard
     }
 
     /// <summary>The clock's state alone at <paramref name="at"/>, no read considered: what a look
-    /// is measured against. Null where no clock speaks.</summary>
+    /// is measured against. Null where no clock speaks or when an earlier growing look already
+    /// disproved the sowing anchor.</summary>
     public static PlantState? ClockState(ClaimedBed bed, DomainTables tables, DateTimeOffset at)
-        => ClockOf(bed, tables, withFloor: false) is { } clock ? clock.At(at, clock.RipeAt + PlantClock.RipeShows) : null;
+        => ClockOf(bed, tables, withFloor: false) is { } clock
+            && !StageModel.AnchorDisprovedBefore(bed, clock.Crop.GrowHours, at)
+            ? clock.At(at, clock.RipeAt + PlantClock.RipeShows)
+            : null;
 
     /// <summary>
     /// What the card believes about a planting where the player is not standing over it, and on
@@ -87,9 +91,9 @@ public static partial class GardenBoard
     ///
     /// <para>A held read (<paramref name="held"/>: the arrival look, not yet settled by the 5 s
     /// arrival settle) never overrules the clock: the clock alone speaks. Otherwise the
-    /// newest read is the truth as of its time: seen ripe and seen dead stand; a plant read growing
-    /// moves on by the clock's later moments, and a moment the read disproved is moved: ripe shows an
-    /// hour after a growing read taken past it (ruled at the plan call, X), and a bed read alive past
+    /// newest read is the truth as of its time: seen ripe and seen dead stand; a growing read past
+    /// the anchor's grace drops the disproved clock and falls back to the record; a growing read
+    /// within the grace window moves ripe on to an hour after the read, and a bed read alive past
     /// its death time makes no water claim until a watering is recorded.</para>
     /// </summary>
     public static Belief? Believe(ClaimedBed bed, DomainTables tables, DateTimeOffset now, bool held = false)
@@ -105,6 +109,8 @@ public static partial class GardenBoard
                 return new Belief(PlantState.Dead, ByClock: false, clock);
             if (read.Stage >= GardenStage.Ripe)
                 return new Belief(PlantState.Ripe, ByClock: false, clock);
+            if (StageModel.AnchorDisproved(bed, clock.Crop.GrowHours))
+                return null;
             if (read.At >= ripeShows)
                 ripeShows = read.At + PlantClock.RipeShows;
             outlived = read.At >= clock.DeathAt && clock.DeathAt < ripeShows - PlantClock.RipeShows;

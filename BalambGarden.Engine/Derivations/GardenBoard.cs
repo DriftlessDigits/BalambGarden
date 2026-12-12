@@ -285,10 +285,17 @@ public static partial class GardenBoard
         var potsWilting = cells.Where(c => c.WiltShown).ToList();
 
         // The water bar starts at the earliest recorded watering or sowing among the deadline setters.
+        DateTimeOffset? RecordedStartOf(ContainerCell cell)
+        {
+            var bed = cell.Bed!;
+            var crop = cell.Clock?.Crop
+                ?? tables.CropBySpeciesIndex(bed.PlantedSpecies != 0 ? bed.PlantedSpecies : cell.Species);
+            return crop is null ? ClockWiltSource.RecordedStart(bed) : ClockWiltSource.RecordedStart(bed, crop);
+        }
         var barSetter = firstToWilt
-            .Where(c => ClockWiltSource.RecordedStart(c.Bed!) is not null)
-            .MinBy(c => ClockWiltSource.RecordedStart(c.Bed!));
-        var barFrom = barSetter is null ? null : ClockWiltSource.RecordedStart(barSetter.Bed!);
+            .Where(c => RecordedStartOf(c) is not null)
+            .MinBy(RecordedStartOf);
+        var barFrom = barSetter is null ? null : RecordedStartOf(barSetter);
 
         var bedRipeNow = RipeNowMarks(LaneRow.Beds, bedCells, now).ToList();
         var potRipeNow = RipeNowMarks(LaneRow.Pots, potCells, now).ToList();

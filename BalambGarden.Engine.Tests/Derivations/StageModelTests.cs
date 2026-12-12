@@ -163,4 +163,61 @@ public class StageModelTests
         Assert.Equal(T0.AddHours(90), w.Earliest);
         Assert.Equal(T0.AddHours(100), w.Latest);
     }
+
+    [Fact] // a growing sighting more than StaleAnchorGrace past RipeAt disproves the anchor and falls back to stage brackets
+    public void StaleAnchorDisprovedByLateGrowingLookFallsBackToBrackets()
+    {
+        var bed = Seed.Plant(Bed(), T0, Species);
+        Seed.Sight(bed, T0.AddHours(50), Species, 1);
+        Seed.Sight(bed, T0.AddHours(Grow + 4), Species, 2);
+
+        Assert.True(StageModel.AnchorDisproved(bed, Grow));
+        var w = StageModel.RipeWindow(bed, Grow)!;
+        Assert.False(w.Contradiction);
+        Assert.Equal(Provenance.Bracketed, w.Window.Provenance);
+        // stage1@50: plant in [10, 50]; stage2@124: plant in [44, 84] -> intersect [44, 50] -> ripe [164, 170]
+        Assert.Equal(T0.AddHours(164), w.Window.Earliest);
+        Assert.Equal(T0.AddHours(170), w.Window.Latest);
+    }
+
+    [Fact] // contradictory stage brackets after a disproved anchor yield an honest newest-stage estimate
+    public void StaleAnchorWithContradictoryBracketsFallsBackToHonestEstimate()
+    {
+        const int kukuruGrow = 144;
+        var bed = Seed.Plant(Bed(), T0, Species, stage: 1);
+        Seed.Sight(bed, T0.AddHours(100), Species, 1);
+        Seed.Sight(bed, T0.AddHours(170), Species, 3);
+        Seed.Sight(bed, T0.AddHours(210), Species, 3);
+
+        Assert.True(StageModel.AnchorDisproved(bed, kukuruGrow));
+        var w = StageModel.RipeWindow(bed, kukuruGrow)!;
+        Assert.True(w.Contradiction);
+        Assert.Equal(Provenance.Estimated, w.Window.Provenance);
+        Assert.Equal(T0.AddHours(210), w.Window.Earliest);
+        Assert.Equal(T0.AddHours(258), w.Window.Latest);
+    }
+
+    [Fact] // within the 3h grace window the sowing anchor stands (hourly game tick lag)
+    public void GrowingLookWithinStaleAnchorGraceKeepsAnchor()
+    {
+        var bed = Seed.Plant(Bed(), T0, Species, stage: 1);
+        Seed.Sight(bed, T0.AddHours(Grow).AddMinutes(90), Species, 3);
+
+        Assert.False(StageModel.AnchorDisproved(bed, Grow));
+        Assert.Equal(Provenance.Anchored, StageModel.RipeWindow(bed, Grow)!.Window.Provenance);
+    }
+
+    [Fact] // ripe or dead sightings past RipeAt confirm growth finished; they never disprove the anchor
+    public void LateRipeOrDeadLookDoesNotDisproveAnchor()
+    {
+        var ripe = Seed.Plant(Bed(), T0, Species, stage: 1);
+        Seed.Sight(ripe, T0.AddHours(Grow + 10), Species, GardenStage.Ripe);
+        Assert.False(StageModel.AnchorDisproved(ripe, Grow));
+        Assert.Equal(Provenance.Anchored, StageModel.RipeWindow(ripe, Grow)!.Window.Provenance);
+
+        var dead = Seed.Plant(Bed(), T0, Species, stage: 1);
+        Seed.Sight(dead, T0.AddHours(Grow + 10), Species, GardenStage.Dead);
+        Assert.False(StageModel.AnchorDisproved(dead, Grow));
+        Assert.Equal(Provenance.Anchored, StageModel.RipeWindow(dead, Grow)!.Window.Provenance);
+    }
 }
