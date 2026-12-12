@@ -558,4 +558,30 @@ public class ForeignApplyTests
         Assert.Equal(T0.AddHours(120), w.Earliest);
         Assert.Equal(T0.AddMinutes(8).AddHours(120), w.Latest);
     }
+
+    [Fact] // rethink slice 13: a newer foreign Plant revives a retired container; Tend/Stage/Harvest/older Plant do not
+    public void Foreign_plant_revives_retired_container_while_other_foreign_receipts_keep_it_retired()
+    {
+        var ledger = WithBed(isPot: true);
+        var pot = ledger.Beds[0];
+        var retiredAt = T0.AddHours(2);
+        Seed.Sight(pot, T0, Apple, 2);
+        pot.RetiredAt = retiredAt;
+
+        // Tend, Stage, Ripe, Harvest, and an older foreign Plant before RetiredAt all keep it retired.
+        Apply(ledger,
+            Tend(Apple, T0.AddHours(3), 1),
+            Stage(Apple, 3, T0.AddHours(4), 2),
+            Stage(Apple, 4, T0.AddHours(5), 3),
+            Plant(Apple, T0.AddMinutes(-10), 4),     // older sowing (anchors PlantedAt, must not un-retire)
+            Harvest(T0.AddHours(6), 5));
+
+        Assert.Equal(retiredAt, pot.RetiredAt);
+
+        // A foreign Plant receipt after retirement brings it back.
+        Apply(ledger, Plant(Fig, T0.AddHours(7), 6));
+
+        Assert.Null(pot.RetiredAt);
+        Assert.Equal(Fig, pot.Latest!.SpeciesIndex);
+    }
 }

@@ -81,6 +81,13 @@ public sealed class ClaimedBed
     public DateTimeOffset? PlantingResetAt { get; set; }
     public RebaseReason? PlantingResetReason { get; set; }
 
+    /// <summary>Local-only retirement instant (rethink slice 13, simplify rulings 9-10): hides the
+    /// container from every card, garden picture, timeline lane, verdict, and arrival nudge while
+    /// preserving the ledger row and all history/yields. Never transmitted on the wire. Cleared
+    /// automatically on a sowing or a live map sighting of a living plant.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? RetiredAt { get; set; }
+
     /// <summary>v2 read seam only: the old observation ring, folded into the record by
     /// <see cref="LedgerMigration.FoldLegacyRings"/> on first load and nulled so it never writes.</summary>
     [JsonPropertyName("RingStorage")]
@@ -118,6 +125,10 @@ public sealed class ClaimedBed
     /// <summary>The newest read says the plant is dead (stage 5, "beyond hope"; rethink slice 23).</summary>
     [JsonIgnore]
     public bool ReadsDead => Latest is { Stage: GardenStage.Dead };
+
+    /// <summary>Whether this container is retired locally (hidden from cards and timelines).</summary>
+    [JsonIgnore]
+    public bool IsRetired => RetiredAt is not null;
 
     /// <summary>Newest CONTENT evidence (the water clock is not content) - what an incoming
     /// receipt must beat to change anything.</summary>
@@ -291,6 +302,8 @@ public sealed class ClaimedBed
                 by.IsOwn ? ObservationSource.PlantReceipt : ObservationSource.External);
             FoldStage(at, stage);
         }
+        if (by.IsOwn || RetiredAt is null || at >= RetiredAt)
+            RetiredAt = null;
         ledgerChanged = true;
         return ev;
     }

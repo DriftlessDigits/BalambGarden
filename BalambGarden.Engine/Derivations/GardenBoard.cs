@@ -227,7 +227,7 @@ public static partial class GardenBoard
             covered.Add(new EstateRecord { Key = here.Estate });
 
         return covered
-            .Select(e => (Estate: e, Beds: beds.Where(b => b.Estate == e.Key).ToList()))
+            .Select(e => (Estate: e, Beds: beds.Where(b => b.Estate == e.Key && !b.IsRetired).ToList()))
             .Where(e => e.Beds.Any(Planted) || (standing is { } s && s.Estate == e.Estate.Key))
             .Select(e => Card(e.Estate, e.Beds, tables, now,
                 standing is { } st && st.Estate == e.Estate.Key ? st : null, held))

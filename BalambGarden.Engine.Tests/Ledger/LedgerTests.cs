@@ -150,7 +150,7 @@ public class LedgerTests
     {
         var store = LedgerStore.FromJson(PreSightingLedger);
 
-        Assert.Equal(LedgerStore.CurrentVersion, store.Version);
+        Assert.Equal(4, store.Version);
         Assert.Null(Assert.Single(store.Beds).WiltSeenAt);
         Assert.Equal(PreSightingLedger.ReplaceLineEndings("\n"), store.ToJson().ReplaceLineEndings("\n"));
     }
@@ -225,7 +225,7 @@ public class LedgerTests
     {
         var store = LedgerStore.FromJson(PreFloorLedger);
 
-        Assert.Equal(LedgerStore.CurrentVersion, store.Version);
+        Assert.Equal(4, store.Version);
         Assert.Null(Assert.Single(store.Beds).SeenFineAt);
         Assert.Equal(PreFloorLedger.ReplaceLineEndings("\n"), store.ToJson().ReplaceLineEndings("\n"));
     }
@@ -270,5 +270,29 @@ public class LedgerTests
         Assert.Equal(2, bed.LegacyRing!.Count);
         Assert.Equal(2, bed.Latest!.Stage);
         Assert.Empty(bed.StageSeen);
+    }
+
+    [Fact] // rethink slice 13: RetiredAt is local-only, persists when set, and omits when null
+    public void RetiredAtRoundTripsWhenSetAndOmitsWhenNull()
+    {
+        var store = new LedgerStore();
+        var active = NewBed();
+        var retired = new ClaimedBed
+        {
+            Estate = Gardener, MapKey = 4, PatchOrdinal = 4, BedSlot = 0, IsPot = true,
+            FirstRecorded = T0, RetiredAt = T0.AddHours(3),
+        };
+        store.Beds.Add(active);
+        store.Beds.Add(retired);
+
+        var json = store.ToJson();
+        Assert.DoesNotContain("IsRetired", json);
+        Assert.Contains("\"RetiredAt\":", json);
+
+        var restored = LedgerStore.FromJson(json);
+        Assert.Null(restored.Beds[0].RetiredAt);
+        Assert.False(restored.Beds[0].IsRetired);
+        Assert.Equal(T0.AddHours(3), restored.Beds[1].RetiredAt);
+        Assert.True(restored.Beds[1].IsRetired);
     }
 }

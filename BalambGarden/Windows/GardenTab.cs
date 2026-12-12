@@ -493,7 +493,7 @@ internal static class GardenTab
     }
 
     private static List<ClaimedBed> RecordsAt(HereObjects here)
-        => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == here.Estate.Key).ToList();
+        => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == here.Estate.Key && !b.IsRetired).ToList();
 
     /// <summary>A patch's menu: Water Patch over its sweep, Replant ripe when ripe, and Cycle...
     /// to open the non-modal patch planner; out of reach, how far away it is.</summary>
@@ -545,12 +545,14 @@ internal static class GardenTab
     }
 
     /// <summary>A bed's or pot's menu: the presses its state allows (<see cref="GardenBoard.VerbsFor"/>),
-    /// on the object in front of the player; out of reach, how far away it is.</summary>
+    /// on the object in front of the player; out of reach, how far away it is; plus Retire for any
+    /// recorded container.</summary>
     private static void DrawCellMenu(Plugin plugin, PatchPicture picture, ContainerCell cell, HereObjects here,
         MainWindow host)
     {
         ImGui.TextDisabled(MenuTitle(picture, cell));
         var verbs = GardenBoard.VerbsFor(cell);
+        var drewAction = false;
         if (verbs.Count == 0)
         {
             if (cell.Look is ContainerLook.Empty or ContainerLook.ReadsEmpty)
@@ -560,15 +562,34 @@ internal static class GardenTab
                     OpenPlantForCell(here, picture, cell, host);
                     ImGui.CloseCurrentPopup();
                 }
+                drewAction = true;
             }
-            return;
+        }
+        else
+        {
+            using (ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered))
+            {
+                if (picture.IsPots)
+                    DrawPotMenu(plugin, cell, verbs, here, host);
+                else
+                    DrawBedMenu(plugin, picture.Ordinal!.Value, cell, verbs, here);
+            }
+            drewAction = true;
         }
 
-        using var disabled = ImRaii.Disabled(plugin.AnyChainBusy || !here.Covered);
-        if (picture.IsPots)
-            DrawPotMenu(plugin, cell, verbs, here, host);
-        else
-            DrawBedMenu(plugin, picture.Ordinal!.Value, cell, verbs, here);
+        if (cell.Bed is { } record)
+        {
+            if (drewAction)
+                ImGui.Separator();
+            if (ImGui.SmallButton("Retire"))
+            {
+                Plugin.Garden.Census.Retire(record, DateTimeOffset.UtcNow);
+                Plugin.Garden.Save();
+                ImGui.CloseCurrentPopup();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Hide this container from cards and timelines.\nKeeps its ledger record and history; a sowing or living sighting brings it back.");
+        }
     }
 
     private static void DrawBedMenu(Plugin plugin, int ordinal, ContainerCell cell, IReadOnlyList<CellVerb> verbs,
@@ -833,8 +854,12 @@ internal static class GardenTab
 
         var pots = card.Patches.FirstOrDefault(p => p.IsPots);
         var recordedKeys = pots?.Cells.Select(c => c.Position).ToHashSet() ?? [];
+        var retiredPotKeys = Plugin.Garden.Census.LedgerBeds
+            .Where(b => b.Estate == card.Estate.Key && b.IsPot && b.IsRetired)
+            .Select(b => b.MapKey)
+            .ToHashSet();
         var unrecordedPots = here?.Pots
-            .Where(p => p.MapKey is not { } key || !recordedKeys.Contains(key))
+            .Where(p => p.MapKey is not { } key || (!recordedKeys.Contains(key) && !retiredPotKeys.Contains(key)))
             .ToList() ?? [];
 
         if ((pots is null || pots.Cells.Count == 0) && unrecordedPots.Count == 0)
