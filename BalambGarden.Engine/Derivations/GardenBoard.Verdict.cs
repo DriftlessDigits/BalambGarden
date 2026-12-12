@@ -78,8 +78,8 @@ public static partial class GardenBoard
 
         var lead = thirsty[0];
         var where = lead.Patch.IsPots
-            ? $"{Plural(lead.Thirsty, "pot")} thirsty at {lead.Card.Estate.DisplayName}"
-            : $"Patch {lead.Patch.Ordinal!.Value + 1} at {lead.Card.Estate.DisplayName}: {Plural(lead.Thirsty, "bed")} thirsty";
+            ? $"{WindowFormat.Plural(lead.Thirsty, "pot")} thirsty at {lead.Card.Estate.DisplayName}"
+            : $"Patch {lead.Patch.Ordinal!.Value + 1} at {lead.Card.Estate.DisplayName}: {WindowFormat.Plural(lead.Thirsty, "bed")} thirsty";
         if (lead.Dying > 0)
             where += $" ({lead.Dying} critical)";
 
@@ -89,8 +89,6 @@ public static partial class GardenBoard
 
         return new GardenVerdict(where);
     }
-
-    private static string Plural(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
     private static GardenVerdict? RipeVerdict(IReadOnlyList<VisitCard> cards)
     {

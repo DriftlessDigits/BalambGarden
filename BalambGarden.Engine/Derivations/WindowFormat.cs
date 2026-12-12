@@ -337,7 +337,7 @@ public static class WindowFormat
     internal static string Counts(ContainerCount count)
         => string.Join(", ", new[] { Plural(count.Beds, "bed"), Plural(count.Pots, "pot") }.OfType<string>());
 
-    private static string? Plural(int n, string word) => n switch
+    internal static string? Plural(int n, string word) => n switch
     {
         0 => null,
         1 => $"1 {word}",

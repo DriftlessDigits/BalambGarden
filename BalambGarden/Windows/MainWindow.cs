@@ -5,7 +5,6 @@ using System.Numerics;
 using BalambGarden.Chains;
 using BalambGarden.Engine.Census;
 using BalambGarden.Engine.Derivations;
-using BalambGarden.Engine.Domain;
 using BalambGarden.Engine.Ledger;
 using BalambGarden.Game;
 using Dalamud.Bindings.ImGui;
@@ -145,7 +144,7 @@ public class MainWindow : Window, IDisposable
         ImGui.SameLine();
         if (ImGui.SmallButton("Save") || enter)
         {
-            SaveNickname(estate.Key, renameBuffer);
+            GardenVerbs.RenameEstate(estate.Key, renameBuffer);
             renaming = null;
             return true;
         }
@@ -161,59 +160,39 @@ public class MainWindow : Window, IDisposable
         renameBuffer = estate.Nickname;
     }
 
-    private static void SaveNickname(EstateKey key, string raw)
-    {
-        var trimmed = raw.Trim();
-        var record = Plugin.Garden.Ledger.Estates.FirstOrDefault(e => e.Key == key);
-        if (record is null)
-            Plugin.Garden.Ledger.Estates.Add(new EstateRecord { Key = key, Nickname = trimmed });
-        else
-            record.Nickname = trimmed;
-        Plugin.Garden.Save();
-    }
-
     internal static long PanelKey(PotObject pot)
         => pot.MapKey is { } key ? key : -(long)pot.Object.EntityId;
 
     internal void OpenPlantForBed(EstateKey estate, int patchOrdinal, int slot)
-    {
-        cyclePopup = null;
-        cyclePlan = null;
-        plantPopup = new PlantPopupState
+        => OpenPlant(new PlantPopupState
         {
             Estate = estate,
             IsPot = false,
             PatchOrdinal = patchOrdinal,
             BedSlot = slot,
-        };
-    }
+        });
 
     internal void OpenPlantForPot(EstateKey estate, PotObject pot, bool cycle = false)
-    {
-        cyclePopup = null;
-        cyclePlan = null;
-        plantPopup = new PlantPopupState
-        {
-            Estate = estate,
-            IsPot = true,
-            PotPanelKey = PanelKey(pot),
-            PotMapKey = pot.MapKey,
-            CyclePot = cycle,
-        };
-    }
+        => OpenPlantForPot(estate, PanelKey(pot), pot.MapKey, cycle);
 
     internal void OpenPlantForPotKey(EstateKey estate, int mapKey, bool cycle = false)
-    {
-        cyclePopup = null;
-        cyclePlan = null;
-        plantPopup = new PlantPopupState
+        => OpenPlantForPot(estate, mapKey, mapKey, cycle);
+
+    private void OpenPlantForPot(EstateKey estate, long panelKey, int? mapKey, bool cycle)
+        => OpenPlant(new PlantPopupState
         {
             Estate = estate,
             IsPot = true,
-            PotPanelKey = mapKey,
+            PotPanelKey = panelKey,
             PotMapKey = mapKey,
             CyclePot = cycle,
-        };
+        });
+
+    private void OpenPlant(PlantPopupState state)
+    {
+        cyclePopup = null;
+        cyclePlan = null;
+        plantPopup = state;
     }
 
     internal void OpenCyclePatch(EstateKey estate, int patchOrdinal)
@@ -308,10 +287,27 @@ public class MainWindow : Window, IDisposable
         var rightX = hostPos.X + hostSize.X + gap;
         var y = Math.Clamp(hostPos.Y, workMin.Y, Math.Max(workMin.Y, workMax.Y - 240f));
 
-        if (rightX + expectedWidth <= workMax.X || hostPos.X - gap - expectedWidth < workMin.X)
+        if (rightX + expectedWidth <= workMax.X)
             ImGui.SetNextWindowPos(new Vector2(rightX, y), ImGuiCond.Appearing);
-        else
+        else if (hostPos.X - gap - expectedWidth >= workMin.X)
             ImGui.SetNextWindowPos(new Vector2(hostPos.X - gap, y), ImGuiCond.Appearing, new Vector2(1f, 0f));
+        else
+            ImGui.SetNextWindowPos(new Vector2(Math.Max(workMin.X, workMax.X - expectedWidth - gap), y), ImGuiCond.Appearing);
+    }
+
+    private string? PatchPopupRefusal(PatchGroup? patch, int ordinal, Func<PatchGroup, string?> preflight)
+        => !plugin.ArrivalMapWatcher.CoveredHere
+            ? GardenVerbs.NotCoveredRefusal
+            : patch is null
+                ? $"walk closer to patch {ordinal + 1}"
+                : preflight(patch);
+
+    private bool DrawPopupRefusal(string? refusal, bool inReach)
+    {
+        if (refusal is null)
+            return false;
+        ImGui.TextColored(!inReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+        return true;
     }
 
     private void DrawPlantPopup(Vector2 hostPos, Vector2 hostSize)
@@ -363,27 +359,14 @@ public class MainWindow : Window, IDisposable
         var hasPot = foundIndex >= 0;
         var pot = hasPot ? pots[foundIndex] : default;
 
-        DrawPlantSoilCombo(state, BagInventory.SoilsInBag(), manualOption);
+        DrawPlantSoilCombo(state, GardenVerbs.PotSoilsInBag(), manualOption);
         DrawPlantSeedCombo(state, includeExtraSeeds: true, manualOption);
 
-        string? refusal;
-        if (!plugin.ArrivalMapWatcher.CoveredHere)
-            refusal = "Balamb doesn't act here - not on your teleport list";
-        else if (!hasPot)
-            refusal = "walk closer";
-        else if (!pot.InReach)
-            refusal = $"{pot.Distance:F1}y away - walk closer";
-        else if (state.CyclePot && BagInventory.FreeSlots() < 1)
-            refusal = "need 1 free bag slot for yield, have 0";
-        else if (state.SoilItemId != 0 && BagInventory.Count(state.SoilItemId) < 1)
-            refusal = $"need 1x {PlantFlow.ItemName(state.SoilItemId)}, have 0";
-        else if (state.SeedItemId != 0 && BagInventory.Count(state.SeedItemId) < 1)
-            refusal = $"need 1x {Plugin.Tables.CropBySeedId(state.SeedItemId)?.SeedName ?? PlantFlow.ItemName(state.SeedItemId)}, have 0";
-        else
-            refusal = state.Refusal;
+        var refusal = GardenVerbs.PotPlantPreflightError(
+            plugin.ArrivalMapWatcher.CoveredHere, pot, hasPot, state.CyclePot, state.SoilItemId, state.SeedItemId)
+            ?? state.Refusal;
 
-        if (refusal is not null)
-            ImGui.TextColored(!hasPot || !pot.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+        DrawPopupRefusal(refusal, hasPot && pot.InReach);
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || refusal is not null))
         {
@@ -406,20 +389,14 @@ public class MainWindow : Window, IDisposable
         var patches = ObjectSensor.Patches();
         var patch = patches.FirstOrDefault(p => p.Ordinal == state.PatchOrdinal);
 
-        var soils = Plugin.Tables.Soils
-            .Select(s => (s.ItemId, s.Name, Count: BagInventory.Count(s.ItemId)))
-            .Where(s => s.Count > 0 || s.ItemId == state.SoilItemId);
-        DrawPlantSoilCombo(state, soils, manualOption);
+        DrawPlantSoilCombo(state, GardenVerbs.BedSoilsInBag(state.SoilItemId), manualOption);
         DrawPlantSeedCombo(state, includeExtraSeeds: false, manualOption);
 
-        var refusal = !plugin.ArrivalMapWatcher.CoveredHere
-            ? "Balamb doesn't act here - not on your teleport list"
-            : patch is null
-                ? $"walk closer to patch {state.PatchOrdinal + 1}"
-                : plugin.CycleChain.PlantPreflightError(patch, state.BedSlot, state.SoilItemId, state.SeedItemId) ?? state.Refusal;
+        var refusal = PatchPopupRefusal(patch, state.PatchOrdinal,
+            p => plugin.CycleChain.PlantPreflightError(p, state.BedSlot, state.SoilItemId, state.SeedItemId))
+            ?? state.Refusal;
 
-        if (refusal is not null)
-            ImGui.TextColored(patch is null || !patch.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
+        DrawPopupRefusal(refusal, patch is { InReach: true });
 
         using (ImRaii.Disabled(plugin.AnyChainBusy || refusal is not null))
         {
@@ -435,22 +412,16 @@ public class MainWindow : Window, IDisposable
     }
 
     private static void DrawPlantSoilCombo(
-        PlantPopupState state, IEnumerable<(uint ItemId, string Name, int Count)> soils, string manualOption)
+        PlantPopupState state, IReadOnlyList<(uint ItemId, string Name, int Count)> soils, string manualOption)
     {
-        var list = soils.ToList();
-        var chosenName = state.SoilItemId == 0
-            ? manualOption
-            : Plugin.Tables.SoilByItemId(state.SoilItemId)?.Name ?? PlantFlow.ItemName(state.SoilItemId);
-        var soilLabel = state.SoilItemId == 0
-            ? manualOption
-            : $"{(chosenName.Length > 0 ? chosenName : $"soil {state.SoilItemId}")} ({BagInventory.Count(state.SoilItemId)} in bag)";
+        var soilLabel = GardenVerbs.SoilChoiceLabel(state.SoilItemId, manualOption);
 
         ImGui.SetNextItemWidth(260f);
         using var combo = ImRaii.Combo("Soil", soilLabel);
         if (!combo.Success)
             return;
 
-        foreach (var soil in list)
+        foreach (var soil in soils)
         {
             if (ImGui.Selectable($"{soil.Name} ({soil.Count} in bag)", soil.ItemId == state.SoilItemId))
             {
@@ -467,36 +438,19 @@ public class MainWindow : Window, IDisposable
 
     private static void DrawPlantSeedCombo(PlantPopupState state, bool includeExtraSeeds, string manualOption)
     {
-        var seedLabel = state.SeedItemId == 0
-            ? manualOption
-            : $"{Plugin.Tables.CropBySeedId(state.SeedItemId)?.SeedName ?? PlantFlow.ItemName(state.SeedItemId)} ({BagInventory.Count(state.SeedItemId)} in bag)";
+        var seedLabel = GardenVerbs.SeedChoiceLabel(state.SeedItemId, manualOption);
 
         ImGui.SetNextItemWidth(260f);
         using var combo = ImRaii.Combo("Seed", seedLabel);
         if (!combo.Success)
             return;
 
-        foreach (var crop in Plugin.Tables.Crops.OrderBy(c => c.SeedName))
+        foreach (var seed in GardenVerbs.PlantSeedsInBag(includeExtraSeeds, state.SeedItemId))
         {
-            var have = BagInventory.Count(crop.SeedId);
-            if (have == 0 && crop.SeedId != state.SeedItemId)
-                continue;
-            if (ImGui.Selectable($"{crop.SeedName} ({have} in bag)", crop.SeedId == state.SeedItemId))
+            if (ImGui.Selectable($"{seed.Name} ({seed.Count} in bag)", seed.ItemId == state.SeedItemId))
             {
-                state.SeedItemId = crop.SeedId;
+                state.SeedItemId = seed.ItemId;
                 state.Refusal = null;
-            }
-        }
-
-        if (includeExtraSeeds)
-        {
-            foreach (var seed in BagInventory.ExtraSeedsInBag())
-            {
-                if (ImGui.Selectable($"{seed.Name} ({seed.Count} in bag)", seed.ItemId == state.SeedItemId))
-                {
-                    state.SeedItemId = seed.ItemId;
-                    state.Refusal = null;
-                }
             }
         }
 
@@ -532,42 +486,32 @@ public class MainWindow : Window, IDisposable
             if (ImGui.Begin($"Cycle Patch {target.Ordinal + 1}###BalambCyclePopup", ref open,
                     ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings))
             {
-                var soilName = Plugin.Tables.SoilByItemId(plan.SoilItemId)?.Name ?? "(none chosen)";
+                var soilName = GardenVerbs.CycleSoilChoiceLabel(plan.SoilItemId);
                 ImGui.SetNextItemWidth(260f);
                 using (var combo = ImRaii.Combo("Soil", soilName))
                 {
                     if (combo.Success)
                     {
-                        foreach (var soil in Plugin.Tables.Soils)
+                        foreach (var soil in GardenVerbs.CycleSoilsInBag(plan.SoilItemId))
                         {
-                            var have = BagInventory.Count(soil.ItemId);
-                            if (have == 0 && soil.ItemId != plan.SoilItemId)
-                                continue;
-                            if (ImGui.Selectable($"{soil.Name} ({have})", soil.ItemId == plan.SoilItemId))
+                            if (ImGui.Selectable($"{soil.Name} ({soil.Count})", soil.ItemId == plan.SoilItemId))
                                 plan.SoilItemId = soil.ItemId;
                         }
                     }
                 }
 
-                foreach (var slot in PlannableSlots(target.Estate, target.Ordinal, patch))
+                foreach (var slot in GardenVerbs.PlannableSlots(target.Estate, target.Ordinal, patch))
                     DrawSeedCombo(plan, slot);
 
                 var anchor = plan.AnchorTendRound;
                 if (ImGui.Checkbox("Anchor tend round (tend every bed after planting)", ref anchor))
                     plan.AnchorTendRound = anchor;
 
-                var refusal = !plugin.ArrivalMapWatcher.CoveredHere
-                    ? "Balamb doesn't act here - not on your teleport list"
-                    : patch is null
-                        ? $"walk closer to patch {target.Ordinal + 1}"
-                        : plugin.CycleChain.PreflightError(patch, plan);
+                var refusal = PatchPopupRefusal(patch, target.Ordinal,
+                    p => plugin.CycleChain.PreflightError(p, plan));
 
-                if (refusal is not null)
-                {
-                    ImGui.TextColored(patch is null || !patch.InReach || !plugin.ArrivalMapWatcher.CoveredHere ? Palette.TextDim : Palette.DyingInk, refusal);
-                    if (armedButton == "cycle")
-                        armedButton = null;
-                }
+                if (DrawPopupRefusal(refusal, patch is { InReach: true }) && armedButton == "cycle")
+                    armedButton = null;
 
                 using (ImRaii.Disabled(plugin.AnyChainBusy || refusal is not null))
                 {
@@ -596,34 +540,11 @@ public class MainWindow : Window, IDisposable
         }
     }
 
-    private static IReadOnlyList<int> PlannableSlots(EstateKey estate, int ordinal, PatchGroup? patch)
-    {
-        var slots = new SortedSet<int>();
-        if (patch is not null)
-        {
-            foreach (var bed in patch.Beds)
-                slots.Add(bed.Gimmick.BedIndex);
-        }
-        foreach (var bed in Plugin.Garden.Census.LedgerBeds)
-        {
-            if (bed.Estate == estate && !bed.IsPot && bed.PatchOrdinal == ordinal && !bed.IsRetired)
-                slots.Add(bed.BedSlot);
-        }
-        if (slots.Count == 0)
-        {
-            for (var s = 0; s < GardenBoard.PatchSlots; s++)
-                slots.Add(s);
-        }
-        return slots.ToList();
-    }
-
     private static void DrawSeedCombo(ReplantPlan plan, int slot)
     {
         using var id = ImRaii.PushId(slot);
         var chosen = plan.Seeds.GetValueOrDefault(slot);
-        var label = chosen == 0
-            ? "(leave empty)"
-            : $"{Plugin.Tables.CropBySeedId(chosen)?.SeedName ?? $"seed {chosen}"} ({BagInventory.Count(chosen)} in bag)";
+        var label = GardenVerbs.CycleSeedChoiceLabel(chosen);
 
         ImGui.SetNextItemWidth(260f);
         using var combo = ImRaii.Combo($"bed {slot + 1}", label);
@@ -633,13 +554,10 @@ public class MainWindow : Window, IDisposable
         if (ImGui.Selectable("(leave empty)", chosen == 0))
             plan.Seeds.Remove(slot);
 
-        foreach (var crop in Plugin.Tables.Crops.OrderBy(c => c.SeedName))
+        foreach (var seed in GardenVerbs.CycleSeedsInBag(chosen))
         {
-            var have = BagInventory.Count(crop.SeedId);
-            if (have == 0 && crop.SeedId != chosen)
-                continue;
-            if (ImGui.Selectable($"{crop.SeedName} ({have})", crop.SeedId == chosen))
-                plan.Seeds[slot] = crop.SeedId;
+            if (ImGui.Selectable($"{seed.Name} ({seed.Count})", seed.ItemId == chosen))
+                plan.Seeds[slot] = seed.ItemId;
         }
     }
 

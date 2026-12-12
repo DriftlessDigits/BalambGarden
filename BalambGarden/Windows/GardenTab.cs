@@ -466,7 +466,7 @@ internal static class GardenTab
             return;
         if (waterable.Count > 0)
             ImGui.SameLine();
-        if (ImGui.Button("Replant ripe##pots") && plugin.Verbs.ReplantPots(RecordsAt(here)) is { } refusal)
+        if (ImGui.Button("Replant ripe##pots") && plugin.Verbs.ReplantPots(GardenVerbs.RecordsAt(here.Estate.Key)) is { } refusal)
             Notice(refusal);
         Tip(plugin, here, "Harvest + replant every ripe pot with the same plant."
             + "\nSeed comes from its species, soil from your bags.");
@@ -482,7 +482,7 @@ internal static class GardenTab
         if (!ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             return;
         ImGui.SetTooltip(plugin.AnyChainBusy ? "a run is going - one chain at a time"
-            : !here.Covered ? "Balamb doesn't act here - not on your teleport list"
+            : !here.Covered ? GardenVerbs.NotCoveredRefusal
             : text);
     }
 
@@ -491,9 +491,6 @@ internal static class GardenTab
         notice = text;
         noticeUntil = DateTime.UtcNow.AddSeconds(6);
     }
-
-    private static List<ClaimedBed> RecordsAt(HereObjects here)
-        => Plugin.Garden.Census.LedgerBeds.Where(b => b.Estate == here.Estate.Key && !b.IsRetired).ToList();
 
     /// <summary>A patch's menu: Water Patch over its sweep, Replant ripe when ripe, and Cycle...
     /// to open the non-modal patch planner; out of reach, how far away it is.</summary>
@@ -583,8 +580,7 @@ internal static class GardenTab
                 ImGui.Separator();
             if (ImGui.SmallButton("Retire"))
             {
-                Plugin.Garden.Census.Retire(record, DateTimeOffset.UtcNow);
-                Plugin.Garden.Save();
+                GardenVerbs.RetireContainer(record);
                 ImGui.CloseCurrentPopup();
             }
             if (ImGui.IsItemHovered())
@@ -854,10 +850,7 @@ internal static class GardenTab
 
         var pots = card.Patches.FirstOrDefault(p => p.IsPots);
         var recordedKeys = pots?.Cells.Select(c => c.Position).ToHashSet() ?? [];
-        var retiredPotKeys = Plugin.Garden.Census.LedgerBeds
-            .Where(b => b.Estate == card.Estate.Key && b.IsPot && b.IsRetired)
-            .Select(b => b.MapKey)
-            .ToHashSet();
+        var retiredPotKeys = GardenVerbs.RetiredPotKeysAt(card.Estate.Key);
         var unrecordedPots = here?.Pots
             .Where(p => p.MapKey is not { } key || (!recordedKeys.Contains(key) && !retiredPotKeys.Contains(key)))
             .ToList() ?? [];

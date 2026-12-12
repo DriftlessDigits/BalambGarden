@@ -318,4 +318,35 @@ public class ArrivalSettleTests
         Assert.Equal("arrival settle at Ward 12 Plot 58 (outside): first answered at 0s, 1 change (last at 2s)",
             five.SummaryLog);
     }
+
+    [Fact]
+    public void SnapshotFallbackLogsPotWiltChangesBothWays()
+    {
+        const ushort krakka = 49;
+        var pot = Seed.Plant(new ClaimedBed { Estate = Fc, MapKey = 10, PatchOrdinal = 10, BedSlot = 0, IsPot = true },
+            Arrival.AddHours(-30), krakka, stage: 0);
+        Seed.Sight(pot, Arrival, krakka, 2);
+        pot.SightWilt(Arrival, wilting: false, stage: 2);
+
+        var settle = new ArrivalSettle(T);
+        settle.Arrived(Inside, [pot], Arrival);
+        Assert.True(settle.Holds(pot));
+
+        var twoAt = Arrival.AddSeconds(2);
+        Seed.Sight(pot, twoAt, krakka, 2);
+        pot.SightWilt(twoAt, wilting: true, stage: 2);
+        var flipOn = settle.Check(Inside, [pot], twoAt);
+        Assert.False(settle.Holds(pot));
+        Assert.Equal(["arrival settle at Ward 12 Plot 58: pot (key 10): wilt byte 0 -> 1 at 2s"], flipOn.ChangeLogs);
+
+        var threeAt = Arrival.AddSeconds(3);
+        Seed.Sight(pot, threeAt, krakka, 2);
+        pot.SightWilt(threeAt, wilting: false, stage: 2);
+        var flipOff = settle.Check(Inside, [pot], threeAt);
+        Assert.Equal(["arrival settle at Ward 12 Plot 58: pot (key 10): wilt byte 1 -> 0 at 3s"], flipOff.ChangeLogs);
+
+        var five = settle.Check(Inside, [pot], Arrival.AddSeconds(5));
+        Assert.Equal("arrival settle at Ward 12 Plot 58 (inside): first answered at 0s, 2 changes (last at 3s)",
+            five.SummaryLog);
+    }
 }
