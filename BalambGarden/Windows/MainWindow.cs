@@ -177,7 +177,7 @@ public class MainWindow : Window, IDisposable
         var verdict = Verdicts.ForGarden(
             estates, Plugin.Garden.Census.LedgerBeds, Plugin.Tables, Plugin.Garden.Wilt, now,
             w => WindowFormat.Coarse(w.Earliest.ToLocalTime(), w.Latest.ToLocalTime(), now.ToLocalTime()),
-            CensusPump.Looks.Holds);
+            CensusPump.Settle.Holds);
 
         ImGui.Text(verdict.Text);
 
@@ -369,7 +369,7 @@ public class MainWindow : Window, IDisposable
         DateTimeOffset now)
     {
         var rollups = Rollups.ForEstate(
-            record.Key, Plugin.Garden.Census.LedgerBeds, Plugin.Tables, Plugin.Garden.Wilt, now, CensusPump.Looks.Holds);
+            record.Key, Plugin.Garden.Census.LedgerBeds, Plugin.Tables, Plugin.Garden.Wilt, now, CensusPump.Settle.Holds);
         var outdoorRollups = rollups.Where(r => !r.IsPots).ToList();
         var potRollups = rollups.Where(r => r.IsPots).ToList();
 
@@ -1411,7 +1411,7 @@ public class MainWindow : Window, IDisposable
     /// its guards there). Away from the estate there is no read at all, and "I cannot see it" is
     /// never evidence that something is gone.</summary>
     private static bool ReadsEmptyNow(ClaimedBed bed, bool isHere)
-        => isHere && !CensusPump.Looks.Holds(bed) && GardenBoard.MapShowsEmpty(bed, CensusPump.StandingAt(bed.Estate));
+        => isHere && !CensusPump.Settle.Holds(bed) && GardenBoard.MapShowsEmpty(bed, CensusPump.StandingAt(bed.Estate));
 
     // ------------------------------------------------------------------ cycle
 

@@ -51,7 +51,7 @@ internal static class GardenTab
 
         var cards = GardenBoard.Cards(
             Plugin.Garden.Ledger.Estates, Plugin.Garden.Census.LedgerBeds, RosterSensor.Current(),
-            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Looks.Holds);
+            Plugin.Tables, now, CensusPump.StandingAt(here), CensusPump.Settle.Holds);
 
         ImGui.Spacing();
         if (cards.Count == 0)
@@ -163,9 +163,13 @@ internal static class GardenTab
         ImGui.SetCursorScreenPos(drop - new Vector2(r, r * 1.6f));
         ImGui.InvisibleButton("drop", new Vector2(r * 2, r * 3));
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(WindowFormat.DropHead(by.ToLocalTime(), card.DeadlineSeenFine, now.ToLocalTime())
-                             + "\n" + WindowFormat.WaterFrom(card.FirstToWilt, card.Lane.FromSowing, from, now, card.Lane.SeenFine)
+        {
+            var localBy = by.ToLocalTime();
+            var localNow = now.ToLocalTime();
+            ImGui.SetTooltip($"{WindowFormat.WaterBy(localBy, localNow)} ({WindowFormat.Countdown(localBy, localNow)})"
+                             + "\n" + WindowFormat.WaterFrom(card.FirstToWilt, card.Lane.FromSowing, from, now)
                              + WorstLine(card));
+        }
     }
 
     /// <summary>The card's worst look and what wears it, for the headline and drop hovers, on a line
@@ -622,7 +626,10 @@ internal static class GardenTab
         ImGui.SetWindowFontScale(HeadlineScale);
         if (card.WaterBy is { } by)
         {
-            var (text, aside) = WindowFormat.Headline(by.ToLocalTime(), card.DeadlineSeenFine, now.ToLocalTime());
+            var localBy = by.ToLocalTime();
+            var localNow = now.ToLocalTime();
+            var text = WindowFormat.WaterBy(localBy, localNow);
+            var aside = WindowFormat.Countdown(localBy, localNow);
             if (ThirstColour(card.Thirst) is { } colour)
                 ImGui.TextColored(colour, text);
             else
@@ -631,7 +638,7 @@ internal static class GardenTab
             ImGui.SameLine();
             ImGui.TextDisabled(aside);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(WindowFormat.HeadlineHover(card.FirstToWilt, by.ToLocalTime(), card.DeadlineSeenFine) + WorstLine(card));
+                ImGui.SetTooltip(WindowFormat.FirstToWilt(card.FirstToWilt, localBy) + WorstLine(card));
             return;
         }
 

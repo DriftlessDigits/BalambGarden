@@ -54,6 +54,7 @@ internal static class CensusPump
         SweepPending();
         PollSowWaits();
         PollGather();
+        PollSettle();
 
 #if DEBUG
         // Deliberately ABOVE the 2-second gate below: the plant-flow dialogs open and
@@ -83,8 +84,8 @@ internal static class CensusPump
             // write path below, so it never holds an answer about somewhere we have left.
             announcedEstate = null;
             CoveredHere = false;
-            // Loading, logout: nowhere underfoot, so nothing armed elsewhere may run (rethink slice 25).
-            reread.Clear();
+            pendingArrival = null;
+            Settle.Leave();
             return;
         }
 
@@ -102,37 +103,19 @@ internal static class CensusPump
         {
             if (announcedInside != inside)
             {
-                // The side he left keeps no reads, even while this side has not answered yet.
-                reread.Clear();
-                SightNow();
-                // The front door has the same settle trap as arrival (below): the DataMap
-                // can populate a beat after the flip, and a one-shot read that raced it
-                // left an empty LastIndoor standing for the whole visit - every FC pot
-                // record read "harvested?" against a snapshot of nothing (2026-08-23).
-                // Same cure: don't latch until the side we now stand on has answered,
-                // when the ledger says it has something to answer with.
-                if ((inside ? LastIndoor.Count : LastOutdoor.Count) == 0
-                    && Plugin.Garden.Ledger.Beds.Any(b => b.Estate == estate && b.IsPot == inside))
+                if (!TryCompleteArrivalRead(estate, inside, out var doorDelay))
                     return;
                 announcedInside = inside;
-                // The side now underfoot gets its own re-reads, and its arrival look is held.
                 if (CoveredHere)
-                    ArriveAt(new RoomSide(estate, inside));
+                    ArriveAt(new RoomSide(estate, inside), doorDelay);
                 return;
             }
-            RereadIfDue(estate, inside);
             return;
         }
 
         // First tick at a new estate: visit + sight + (maybe) the one chat line. Whatever the
         // last estate armed is dropped before anything reads here.
-        reread.Clear();
-        SightNow();
-        // The map can populate a beat after zone-in; an empty read means try
-        // again next tick rather than announcing a garden we haven't seen. Only the
-        // side we are standing on can answer for itself.
-        if ((inside ? LastIndoor.Count : LastOutdoor.Count) == 0
-            && Plugin.Garden.Ledger.Beds.Any(b => b.Estate == estate && b.IsPot == inside))
+        if (!TryCompleteArrivalRead(estate, inside, out var firstAnswerDelay))
             return;
 
         announcedEstate = estate;
@@ -151,87 +134,128 @@ internal static class CensusPump
 
         Plugin.Garden.Ledger.UpsertEstate(estate, DateTimeOffset.UtcNow);
         Plugin.Garden.Save();
-        // The map can stand a stage behind on arrival and catch up by itself (rethink slice 25):
-        // read this side again a few times in the first minute, and hold the arrival look.
-        ArriveAt(new RoomSide(estate, inside));
+        ArriveAt(new RoomSide(estate, inside), firstAnswerDelay);
 
         if (Plugin.Configuration.NudgeEnabled)
         {
             // The arrival look is held: the nudge believes the clocks, as the window does.
             var rollups = Rollups.ForEstate(
                 estate, Plugin.Garden.Census.LedgerBeds, Plugin.Tables,
-                Plugin.Garden.Wilt, DateTimeOffset.UtcNow, Looks.Holds);
+                Plugin.Garden.Wilt, DateTimeOffset.UtcNow, Settle.Holds);
             if (Rollups.ArrivalNudge(estate, rollups, Plugin.Configuration.NudgeLabel) is { } line)
                 Svc.Chat.Print(line);
         }
     }
 
-    /// <summary>The room re-read (rethink slice 25; the rule is <see cref="RoomReread"/>, engine-tested):
-    /// the side underfoot read again a few times after an arrival and a few seconds after an own-hand
-    /// gardening line, never in an act's lag, only where it was armed.</summary>
-    private static readonly RoomReread reread = new();
-
-    /// <summary>The look rule (rethink slice 27, spec ruling 24; engine-tested): the arrival look
-    /// never overrules a clock, the room re-read's first two arrival reads settle it. The Garden
-    /// tab and the line above the tabs ask it which containers are still held. Memory only.</summary>
-    internal static LookRule Looks => looks ??= new LookRule(Plugin.Tables);
-    private static LookRule? looks;
+    /// <summary>Single 5-second arrival settle (simplify ruling 7): checks at 1-5s after arrival
+    /// or front-door flip, plus a ~3s post-chat re-read for hand-disposed containers.</summary>
+    internal static ArrivalSettle Settle => settle ??= new ArrivalSettle(Plugin.Tables);
+    private static ArrivalSettle? settle;
+    private static (RoomSide Side, DateTimeOffset At)? pendingArrival;
 
     /// <summary>The containers the census keeps on one side of an estate: its pots inside, its beds out.</summary>
     private static IEnumerable<ClaimedBed> OnSide(RoomSide side)
         => Plugin.Garden.Ledger.Beds.Where(b => b.Estate == side.Estate && b.IsPot == side.Inside);
 
-    /// <summary>The arrival read at <paramref name="side"/> has answered: arm its re-reads and hold
-    /// its arrival look.</summary>
-    private static void ArriveAt(RoomSide side)
+    private static RoomSide? CurrentSide()
+        => EstateSensor.Current() is { } estate ? new RoomSide(estate, EstateSensor.IsInside()) : null;
+
+    /// <summary>The arrival read at <paramref name="side"/> has answered: arm the 5s settle.</summary>
+    private static void ArriveAt(RoomSide side, TimeSpan firstAnswerDelay)
     {
-        var now = DateTimeOffset.UtcNow;
-        reread.Arrived(side, now);
-        Looks.Arrived(side, OnSide(side), now);
+        var at = lastSightAt ?? DateTimeOffset.UtcNow;
+        Settle.Arrived(
+            side,
+            OnSide(side),
+            at,
+            indoor: side.Inside ? lastCensusIndoor : null,
+            outdoor: side.Inside ? null : lastCensusOutdoor,
+            firstAnsweredAfter: firstAnswerDelay);
     }
 
-    /// <summary>When the newest own-hand receipt landed (a chain's or a hand act's): the room
-    /// re-read stays quiet for a while after it, because the map shows an act a beat late.</summary>
-    private static DateTimeOffset? lastOwnReceiptAt;
+    /// <summary>Reads on arrival or front-door flip, retrying at 1s if the DataMap has not populated
+    /// yet for a side the ledger expects content on, and measures when the map first answered.</summary>
+    private static bool TryCompleteArrivalRead(EstateKey estate, bool inside, out TimeSpan firstAnswerDelay)
+    {
+        var target = new RoomSide(estate, inside);
+        Settle.Leave();
+        if (pendingArrival?.Side != target)
+            pendingArrival = (target, DateTimeOffset.UtcNow);
+        SightNow();
+        if ((inside ? LastIndoor.Count : LastOutdoor.Count) == 0
+            && Plugin.Garden.Ledger.Beds.Any(b => b.Estate == estate && b.IsPot == inside))
+        {
+            nextTickUtc = DateTime.UtcNow.AddSeconds(1);
+            firstAnswerDelay = default;
+            return false;
+        }
+        firstAnswerDelay = (lastSightAt ?? DateTimeOffset.UtcNow) - pendingArrival.Value.At;
+        pendingArrival = null;
+        return true;
+    }
 
-    /// <summary>An own-hand gardening line at a bed or pot (<see cref="ChatReceipts"/> decides that, by
-    /// the line's shape and the previous-target): read the side underfoot again a few seconds on. Not
-    /// while a chain drives (its acts read for themselves), not where nothing is tracked. True when armed.</summary>
+    /// <summary>Drops arrival settle and any pending arrival tracking on territory change.</summary>
+    internal static void OnZoneLine()
+    {
+        pendingArrival = null;
+        Settle.Leave();
+    }
+
+    /// <summary>An own-hand gardening line that emits no receipt at a bed or pot: re-read the side
+    /// underfoot ~3s later. Not while a chain drives, not where nothing is tracked.</summary>
     internal static bool NoteGardenLine()
     {
         if (Plugin.AnyChainDriving || !CoveredHere || EstateSensor.Current() is not { } estate)
             return false;
-        reread.LineHeard(new RoomSide(estate, EstateSensor.IsInside()), DateTimeOffset.UtcNow);
+        Settle.NoteGardenLine(new RoomSide(estate, EstateSensor.IsInside()), DateTimeOffset.UtcNow);
         return true;
     }
 
-    /// <summary>One census read of the side underfoot when the schedule says one is due here, logged
-    /// with what it found changed against the last CENSUS read of that side (display-only reads do
-    /// not count): the change line is how late the map runs, measured. A re-read leaves the
-    /// vanished-pot verdict to the reads that always made it (the 08-23 corroboration bet was placed
-    /// on an act's or a door's read, never on a read seconds after arrival with nothing touched).</summary>
-    private static void RereadIfDue(EstateKey estate, bool inside)
+    /// <summary>Runs due 1-5s arrival settle checks and ~3s post-chat disposal re-reads above the
+    /// 2s tick gate, never blocked by chains or own acts, dropping immediately on zone/side leave.</summary>
+    private static void PollSettle()
     {
-        var now = DateTimeOffset.UtcNow;
-        var busy = Plugin.AnyChainDriving || parkedSows.Count > 0 || sowSettle.Any;
-        if (reread.Take(new RoomSide(estate, inside), now, busy, lastOwnReceiptAt) is not { } read)
+        if (!Settle.Active && !Settle.HasPendingDispose)
             return;
 
-        // Reads are replaced, never changed in place, so these are the before picture.
-        var indoor = lastCensusIndoor;
-        var outdoor = lastCensusOutdoor;
-        SightNow(reconcileAbsent: false);
-        // The census stamps a read with the time it was taken; the look rule finds this read by it.
-        if (read.AnswersArrival && lastSightAt is { } at)
-            foreach (var warning in Looks.Looked(read.Side, OnSide(read.Side), at))
-                Plugin.Log.Warning($"[Census] {warning}");
-        var changes = inside ? RoomReread.Changes(indoor, lastCensusIndoor) : RoomReread.Changes(outdoor, lastCensusOutdoor);
-        var why = $"{(now - read.ArmedAt).TotalSeconds:0}s after "
-                  + (read.Cause == RereadCause.Arrival ? "arriving" : "a garden line");
-        if (changes.Count > 0)
-            Plugin.Log.Information($"[Census] room re-read {why} at {estate.DisplayLabel()}: {string.Join("; ", changes)}");
-        else
-            Plugin.Log.Debug($"[Census] room re-read {why} at {estate.DisplayLabel()}: no change");
+        var here = CurrentSide();
+        var now = DateTimeOffset.UtcNow;
+
+        if (Settle.Due(here, now))
+        {
+            SightNow(reconcileAbsent: false);
+            if (CurrentSide() is not { } side || side != here)
+            {
+                Settle.Leave();
+                return;
+            }
+            var outcome = Settle.Check(
+                side,
+                OnSide(side),
+                lastSightAt ?? now,
+                indoor: side.Inside ? lastCensusIndoor : null,
+                outdoor: side.Inside ? null : lastCensusOutdoor);
+            foreach (var line in outcome.ChangeLogs)
+                Plugin.Log.Information($"[Census] {line}");
+            if (outcome.SummaryLog is { } summary)
+                Plugin.Log.Information($"[Census] {summary}");
+        }
+
+        if (Settle.DueDispose(here, now))
+        {
+            var indoor = lastCensusIndoor;
+            var outdoor = lastCensusOutdoor;
+            SightNow(reconcileAbsent: false);
+            Settle.ConsumeDispose();
+            var side = here!;
+            var changes = side.Inside
+                ? ArrivalSettle.Changes(indoor, lastCensusIndoor)
+                : ArrivalSettle.Changes(outdoor, lastCensusOutdoor);
+            if (changes.Count > 0)
+                Plugin.Log.Information($"[Census] dispose re-read at {side.Estate.DisplayLabel()}: {string.Join("; ", changes)}");
+            else
+                Plugin.Log.Debug($"[Census] dispose re-read at {side.Estate.DisplayLabel()}: no change");
+        }
     }
 
     private static DateTime nextMintUtc = DateTime.MinValue;
@@ -839,7 +863,6 @@ internal static class CensusPump
         // PLANT a new planting at this instant (own hands are never fenced).
         var rebases = new List<RebaseEvent>();
         var bed = Plugin.Garden.Census.OnReceipt(receipt, rebases);
-        lastOwnReceiptAt = DateTimeOffset.UtcNow;
         Plugin.Garden.Save();
         ReportRebases(rebases);
 
@@ -1439,6 +1462,7 @@ internal static class CensusPump
     /// parked sow lands with whatever the map says now.</summary>
     internal static void Shutdown()
     {
+        OnZoneLine();
         CloseGather(heard: gathering is { } g && g.Gather.Due(DateTimeOffset.UtcNow));
         foreach (var sow in parkedSows.ToList())
         {
@@ -1499,7 +1523,6 @@ internal static class CensusPump
 
         var rebases = new List<RebaseEvent>();
         var bed = Plugin.Garden.Census.OnReceipt(receipt, rebases);
-        lastOwnReceiptAt = DateTimeOffset.UtcNow;
         Plugin.Garden.Save();
         ReportRebases(rebases);
         return bed is null

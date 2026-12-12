@@ -277,29 +277,6 @@ public class WindowFormatTests
     public void DayHeadIsTheWeekdayAndTheDayOfTheMonth()
         => Assert.Equal("Mon 9", WindowFormat.DayHead(DateTimeOffset.Parse("2026-11-09T00:00:00-06:00")));
 
-    [Fact] // rethink slice 21: a pot on the floor says it was seen fine, never "watered" (spec ruling 23: "seen fine 10m ago")
-    public void APotOnTheFloorSaysSeenFine()
-    {
-        Assert.Equal("seen fine 10m ago", WindowFormat.SeenFine(Now.AddMinutes(-10), Now));
-        Assert.Equal("A pot: seen fine 10m ago",
-            WindowFormat.WaterFrom(new ContainerCount(0, 1, null), fromSowing: false, Now.AddMinutes(-10), Now, seenFine: true));
-    }
-
-    [Fact] // rethink slice 21: the act, not the mechanism ("best thing to do is rewater to be safe", ruled 2026-11-10)
-    public void APotOnTheFloorSaysToWaterToBeSafe()
-    {
-        var fine = new SeenFineDeadline(Now.AddMinutes(-10), MayBeDying: false);
-        var dying = new SeenFineDeadline(Now.AddHours(-12), MayBeDying: true);
-        var pot = new ContainerCount(0, 1, null);
-
-        Assert.Equal(("water to be safe", "seen fine 10m ago"), WindowFormat.Headline(Now.AddMinutes(-10), fine, Now));
-        Assert.Equal(("water now", "seen fine 12h ago"), WindowFormat.Headline(Now.AddHours(-12), dying, Now));
-        Assert.Equal(("water now", "1h over"), WindowFormat.Headline(Now.AddHours(-1), seenFine: null, Now));
-        Assert.Equal("A pot may wilt any time", WindowFormat.HeadlineHover(pot, Now, fine));
-        Assert.Equal("2 pots may be dying", WindowFormat.HeadlineHover(new ContainerCount(0, 2, null), Now, dying));
-        Assert.Equal("water to be safe", WindowFormat.DropHead(Now.AddMinutes(-10), fine, Now));
-    }
-
     // ------------------------------------------------------------------ the Yields tab (rethink slice 7)
     // Each expected line is the plan mock's text (2026-11-11), typed here, never rebuilt with the
     // code's own formatter.
@@ -767,14 +744,16 @@ public class WindowFormatTests
         Assert.StartsWith("Krakka Root · Bed 3 · stage 2\nNo watering or sowing recorded\nRipe ~", sightedHover);
         Assert.EndsWith(" (estimated)", sightedHover);
 
-        // SeenFine pot -> Water soon · seen fine X ago
+        // SeenFine pot -> Water soon · seen fine X ago, ByClock = true (~)
         var seenFinePot = new ClaimedBed { Estate = estate, MapKey = 10, PatchOrdinal = 10, BedSlot = 0, IsPot = true };
         Seed.Sight(seenFinePot, ClockCst("2026-11-08T10:00:00"), krakka, stage: 2);
         seenFinePot.SightWilt(ClockCst("2026-11-08T10:00:00"), wilting: false, stage: 2);
         var fineCheck = ClockCst("2026-11-08T10:15:00");
         var fineCard = GardenBoard.Cards(estates, [seenFinePot], roster, tables, fineCheck).Single();
+        var fineCell = fineCard.Patches.Single().Cells[0];
+        Assert.True(fineCell.ByClock);
         Assert.StartsWith("Krakka Root · Pot · stage 2\nWater soon · seen fine 15m ago\nRipe ~",
-            WindowFormat.CellHover(fineCard.Patches.Single().Cells[0], isPot: true, "Krakka Root", fineCheck));
+            WindowFormat.CellHover(fineCell, isPot: true, "Krakka Root", fineCheck));
 
         // WaterSoon (normal) + Dying + OutlivedClock + NeverWilts + WiltShown
         var waterSoonCell = emptyCell with

@@ -85,8 +85,8 @@ public static partial class GardenBoard
     /// and the reads the plugin already holds. Null where no clock speaks (a planting the plugin did
     /// not see, a flower, an empty record): the board reads the record as it always has.
     ///
-    /// <para>A held read (<paramref name="held"/>: the arrival look, not yet settled by the room
-    /// re-read's 5 s and 15 s looks) never overrules the clock: the clock alone speaks. Otherwise the
+    /// <para>A held read (<paramref name="held"/>: the arrival look, not yet settled by the 5 s
+    /// arrival settle) never overrules the clock: the clock alone speaks. Otherwise the
     /// newest read is the truth as of its time: seen ripe and seen dead stand; a plant read growing
     /// moves on by the clock's later moments, and a moment the read disproved is moved: ripe shows an
     /// hour after a growing read taken past it (ruled at the plan call, X), and a bed read alive past
@@ -137,7 +137,7 @@ public static partial class GardenBoard
     /// from the live outdoor read of its patch (no read for the patch or the slot is silence, never
     /// evidence), and never a bed our own chain just sowed (<see cref="Standing.AwaitingSow"/>); a
     /// pot only while inside and once the room's map has answered this visit
-    /// (<see cref="Standing.MapAnswered"/>), its entry absent or zeroed. A container the look rule
+    /// (<see cref="Standing.MapAnswered"/>), its entry absent or zeroed. A container arrival settle
     /// still holds (<paramref name="held"/>) keeps the clock's word: one rule for every look where
     /// the player stands.</para>
     /// </summary>
